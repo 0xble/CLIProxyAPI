@@ -1256,5 +1256,11 @@ func ValidateV8Config(data []byte) error {
 	if errValidate := (*Config)(&cfg).ValidateCodexCreditResetDays(); errValidate != nil {
 		return errValidate
 	}
-	return cfg.Models.Validate()
+	if errModels := cfg.Models.Validate(); errModels != nil {
+		return errModels
+	}
+	if errAntigravity := cfg.Antigravity.Validate(); errAntigravity != nil {
+		return errAntigravity
+	}
+	return nil
 }

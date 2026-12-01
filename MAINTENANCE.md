@@ -1,6 +1,14 @@
 # Maintenance
 
-## Current candidate: v8.1.8
+## Current candidate: v8.1.9
+
+Merge upstream `v8.1.9` (`bdf40d52`) over fork main `170fd5df3` with release ancestry intact.
+
+- CPA-001: preserve the original provider error for upstream result classification and carry the matched rule's explicit cooldown through execute, count, stream, and Home result construction. Built-in request-only policy rejections remain uncooled, and ordinary matching errors still apply the configured minimum. `TestRequestScopedCooldown_ProviderPolicyTakesPrecedence` exercises both outcomes with the same rule. Home dispatch still does not enforce the fork duration on the control plane.
+- Antigravity credits fixture: use the upstream synchronous balance refresh and verify the recovered hint and exact request counts. A refreshed balance must not bypass model cooldown. The old test's polling workaround for asynchronous recovery no longer applies.
+- Upstream PR [#6496](https://github.com/router-for-me/CLIProxyAPI/pull/6496) is closed without a merge. Its Home and sibling-model review threads remain outside the local, per-model CPA-001 contract. The released tag does not provide per-rule durations.
+
+## Prior candidate: v8.1.8
 
 Upstream release `v8.1.8` (`dbe641f2`) is merged over fork main `246e2eef` (v8.1.7 plus CPA-001 through CPA-012) as 1 merge commit, so `git describe` stays on the newest upstream tag.
 
