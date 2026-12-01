@@ -512,7 +512,7 @@ func (m *Manager) executeHomeOnce(ctx context.Context, providers []string, req c
 				return cliproxyexecutor.Response{}, errExecute
 			}
 			if isAntigravityTerminalPolicyStopError(selection.Provider, errExecute) {
-				errExecute = annotateTrustedRetryAfterByHint(errExecute)
+				errExecute = annotateTrustedRetryAfterByHint(execCtx, errExecute)
 				syncPreferredUpstreamError(&upstreamErr, errExecute)
 				lastErr = errExecute
 				releaseAttempt()
