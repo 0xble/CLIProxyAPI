@@ -676,6 +676,7 @@ upstream:
 #                              # "continue" (try next credential, no cooling), "continue-and-cooldown" (try next credential and cool down)
 #           cooldown: "1h"     # optional minimum rest (Go duration) for cooldown actions; never shortens a longer built-in or quota cooldown; invalid values ignore the rule
 #       base-url: "https://generativelanguage.googleapis.com"
+#       allow-vertex-signatures: false # optional: preserve Vertex bare-Tink thought signatures for Vertex-backed relays serving AI Studio paths
 #       headers:
 #         X-Custom-Header: "custom-value"
 #         # Values starting with "$" dynamically copy the header value from downstream client requests.
@@ -735,6 +736,7 @@ upstream:
 #             - "invalid_argument"
 #           action: "continue"
 #       base-url: "https://generativelanguage.googleapis.com"
+#       allow-vertex-signatures: false # optional: preserve Vertex bare-Tink thought signatures for Vertex-backed relays
 #       headers:
 #         X-Custom-Header: "custom-value"
 #         # Values starting with "$" dynamically copy the header value from downstream client requests.
@@ -1333,6 +1335,15 @@ oauth:
       #   max-idle-conns-per-host: 2  # max idle connections per host per credential (default: 2; <= 0 disables idle pooling)
       # tos-pause-window: "0"         # optional: pool-wide protective pause after the first 403 TOS_VIOLATION
                                     # (default "0" = disabled; set a positive duration such as "6h" to enable pool-wide pause)
+      # aicode-endpoint-mode: "v1internal" # optional: upstream inference protocol ("v1internal" | "auto" | "v1alpha")
+                                         # (default "v1internal"; "auto" also requires an upstream migration or endpoint flag, not just auth/aicode scope)
+                                         # ("v1alpha" prefers the v1alpha directory; authentication, permission, location, and quota denials never trigger directory fallback)
+                                         # (overridden by USE_AICODE=true|false)
+      # Administrators can set ANTIGRAVITY_MODEL_ENDPOINT_URL for v1internal or AICODE_ENDPOINT_URL for v1alpha.
+      # These are trusted service-wide origins. Endpoint URLs in credential metadata are not used.
+      # skip-refresh-on-tos-violation: false # optional: when true, skip periodic background OAuth /token refresh for Antigravity
+                                             # credentials suspended with 403 TOS_VIOLATION to avoid flagged accounts refreshing over shared proxy IPs
+                                             # (default false preserves self-healing refresh; explicit manual force-refresh still works)
       # Use credits as a last resort after free-tier Claude quota is exhausted.
       antigravity-credits: true
 

@@ -18,6 +18,38 @@ type requestScopedCooldownError struct {
 func (e requestScopedCooldownError) Error() string   { return e.body }
 func (e requestScopedCooldownError) StatusCode() int { return e.status }
 
+func TestRequestScopedCooldown_ProviderPolicyTakesPrecedence(t *testing.T) {
+	const duration = time.Hour
+	const body = `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"UNSUPPORTED_CLIENT"}]}}`
+	auth := &Auth{Provider: "antigravity", Metadata: map[string]any{
+		"request_scoped_errors": []internalconfig.RequestScopedErrorRule{{
+			Status: 403, Match: []string{"UNSUPPORTED_CLIENT"},
+			Action: RequestScopedActionContinueAndCooldown, Cooldown: "1h",
+		}},
+	}}
+	manager := NewManager(nil, nil, nil)
+	for _, tc := range []struct {
+		name, body, wantCode string
+		wantCooldown         time.Duration
+	}{
+		{"structured policy rejection", body, ErrorCodeRequestScoped, 0},
+		{"ordinary matching error", "upstream returned UNSUPPORTED_CLIENT", ErrorCodeForceCooldown, duration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := requestScopedCooldownError{status: 403, body: tc.body}
+			// The result message no longer contains the provider payload.
+			result := Result{Provider: auth.Provider, Error: &Error{HTTPStatus: 403, Message: "request failed"}}
+			action, matched := manager.ApplyRequestScopedErrorResult(context.Background(), auth, err, &result)
+			if !matched || action != RequestScopedActionContinueAndCooldown {
+				t.Fatalf("matched rule = %q, %v; want continue-and-cooldown", action, matched)
+			}
+			if result.Error.Code != tc.wantCode || result.Cooldown != tc.wantCooldown || result.CredentialScope {
+				t.Fatalf("result = %q, %v, credential scoped=%v; want %q, %v, false", result.Error.Code, result.Cooldown, result.CredentialScope, tc.wantCode, tc.wantCooldown)
+			}
+		})
+	}
+}
+
 func TestRequestScopedCooldown_SelectsOtherCredentialUntilExpiry(t *testing.T) {
 	previousCooling := quotaCooldownDisabled.Load()
 	quotaCooldownDisabled.Store(false)
@@ -77,7 +109,7 @@ func TestRequestScopedCooldown_SelectsOtherCredentialUntilExpiry(t *testing.T) {
 		Model:    model,
 		Error:    resultErrorFromError(matchedErr),
 	}
-	applyRequestScopedActionToResult(action, cooldown, okAction, &result)
+	applyRequestScopedActionToResult(matchedErr, action, cooldown, okAction, &result)
 	manager.MarkResult(context.Background(), result)
 
 	manager.mu.RLock()
@@ -157,7 +189,7 @@ func TestRequestScopedCooldown_AbsentPreservesTransientBehavior(t *testing.T) {
 	}
 	retryAfter := time.Hour
 	result := Result{AuthID: auth.ID, Provider: "claude", Model: model, RetryAfter: &retryAfter, Error: resultErrorFromError(matchedErr)}
-	applyRequestScopedActionToResult(action, cooldown, okAction, &result)
+	applyRequestScopedActionToResult(matchedErr, action, cooldown, okAction, &result)
 	if result.RetryAfter == nil || *result.RetryAfter != retryAfter {
 		t.Fatalf("legacy result RetryAfter = %v; want provider hint %v", result.RetryAfter, retryAfter)
 	}
@@ -240,7 +272,7 @@ func assertExplicitRequestScopedCooldown(t *testing.T, configured string, parsed
 		t.Fatalf("register model auth: %v", errRegister)
 	}
 	modelResult := Result{AuthID: modelAuth.ID, Provider: "claude", Model: model, Error: resultErrorFromError(matchedErr)}
-	applyRequestScopedActionToResult(action, cooldown, okAction, &modelResult)
+	applyRequestScopedActionToResult(matchedErr, action, cooldown, okAction, &modelResult)
 	modelManager.MarkResult(context.Background(), modelResult)
 	modelSnapshot, _ := modelManager.GetByID(modelAuth.ID)
 	modelState := modelSnapshot.ModelStates[model]
@@ -254,7 +286,7 @@ func assertExplicitRequestScopedCooldown(t *testing.T, configured string, parsed
 		t.Fatalf("register auth-only auth: %v", errRegister)
 	}
 	authResult := Result{AuthID: authOnly.ID, Provider: "claude", Error: resultErrorFromError(matchedErr)}
-	applyRequestScopedActionToResult(action, cooldown, okAction, &authResult)
+	applyRequestScopedActionToResult(matchedErr, action, cooldown, okAction, &authResult)
 	authManager.MarkResult(context.Background(), authResult)
 	authSnapshot, _ := authManager.GetByID(authOnly.ID)
 	if !authSnapshot.Unavailable || authSnapshot.NextRetryAfter.Before(time.Now().Add(want-5*time.Second)) || authSnapshot.NextRetryAfter.After(time.Now().Add(want+5*time.Second)) {
