@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
@@ -157,7 +158,9 @@ func TestProviderCacheObservationWireAndUsage(t *testing.T) {
 			}
 		}
 		last := len(bodies) - 1
-		if !bytes.Equal(bodies[last-1], bodies[last]) {
+		// The cloaked billing header advances its turn index and checksum on every
+		// request, so compare bodies with those per-turn fields normalized.
+		if !bytes.Equal(normalizeBillingTurnFields(bodies[last-1]), normalizeBillingTurnFields(bodies[last])) {
 			t.Fatalf("%s stream=%t observation changed wire body", provider, stream)
 		}
 		// Request IDs are legitimately regenerated. Other headers must stay equal.
@@ -169,4 +172,10 @@ func TestProviderCacheObservationWireAndUsage(t *testing.T) {
 			t.Fatalf("%s stream=%t observation changed transport headers", provider, stream)
 		}
 	}
+}
+
+var billingTurnFieldsPattern = regexp.MustCompile(`(cch|cc_turn_index)=[^;]*;`)
+
+func normalizeBillingTurnFields(body []byte) []byte {
+	return billingTurnFieldsPattern.ReplaceAll(body, []byte("$1=;"))
 }

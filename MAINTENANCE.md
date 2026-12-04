@@ -12,6 +12,9 @@ Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`26
 - `sdk/cliproxy/service_executionregistry_test.go` (v8.1.14): kept the fork's two-phase heartbeat check, and the replacement-subscription wait uses the larger of the jittered retry window and upstream's `homeLifecycleTestTimeout`.
 - `sdk/auth/filestore.go` (v8.1.14): upstream's legacy extensionless-path cleanup reads the original file name, which the fork's locked save (CPA-008) now receives as a parameter.
 - `sdk/cliproxy/auth/conductor_tos_violation_test.go` (v8.1.15): upstream's new test passes `0` for CPA-001's cooldown argument, which keeps the upstream behavior under test.
+- `sdk/api/handlers/handlers.go`: the typed error body added with client-key lanes (#68) now renders only `traffic_defer`. It previously caught every coded error, which hid upstream's explicit scheduler rejection bodies (v8.1.15 `issue8669` tests) and rendered terminal OAuth failures as retryable `server_error` (`TestReproPermanentOAuthFailureClassification`, already failing on fork main `8c5c34f3a`).
+- `sdk/cliproxy/auth/conductor_execution.go`: a request-stop pick error, such as a retry-owner traffic defer, returns before lazy Antigravity catalog discovery, like a scheduler rejection.
+- Test adaptations: the plugin OAuth canonical-file test ignores CPA-008's `.auth-store.lock`; the CPA-002 wire-body test normalizes the billing header's `cch` and `cc_turn_index`, which upstream now advances per request; the no-copy audit reviews upstream's new UUID digest copy in `claude_credential_identity.go`, which also fails on the bare v8.1.15 tag.
 
 Re-check: no CPA patch is equivalent in v8.1.11 through v8.1.15, so the active patches remain.
 

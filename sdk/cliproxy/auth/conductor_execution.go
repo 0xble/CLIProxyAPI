@@ -1645,7 +1645,7 @@ func (m *Manager) pickNextMixedWithLazyDiscovery(ctx context.Context, providers 
 		}
 	}
 	auth, executor, provider, errPick := m.pickWithTraffic(ctx, providers, routeModel, pickOpts, tried)
-	if errPick == nil || isSchedulerRejectError(errPick) || ctx == nil || ctx.Err() != nil || !slices.Contains(providers, "antigravity") {
+	if errPick == nil || isSchedulerRejectError(errPick) || isRequestStopError(errPick) || ctx == nil || ctx.Err() != nil || !slices.Contains(providers, "antigravity") {
 		return auth, executor, provider, errPick
 	}
 	if pinnedAuthIDFromMetadata(pickOpts.Metadata) != "" || !m.lazyAntigravityCatalogEnabled() {

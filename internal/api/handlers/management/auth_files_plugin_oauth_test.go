@@ -1312,9 +1312,16 @@ func TestPluginOAuthLoginReusesPluginWrittenCanonicalFileAndCleansLegacyExtensio
 	}
 
 	// Only xiaoyiwork-<uid>.json should remain on disk; no duplicate <uid>.json or stale <uid>.
-	entries, errReadDir := os.ReadDir(authDir)
+	// The fork's directory-wide .auth-store.lock (CPA-008) persists by design.
+	allEntries, errReadDir := os.ReadDir(authDir)
 	if errReadDir != nil {
 		t.Fatalf("ReadDir: %v", errReadDir)
+	}
+	entries := allEntries[:0]
+	for _, entry := range allEntries {
+		if entry.Name() != ".auth-store.lock" {
+			entries = append(entries, entry)
+		}
 	}
 	if len(entries) != 1 || entries[0].Name() != canonicalName {
 		names := make([]string, 0, len(entries))
