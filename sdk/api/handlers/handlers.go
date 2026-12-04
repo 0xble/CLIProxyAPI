@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -83,6 +84,17 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 	}
 
 	trimmed := strings.TrimSpace(errText)
+
+	var typed interface{ ErrorCode() string }
+	if errors.As(err, &typed) && typed != nil && typed.ErrorCode() != "" {
+		retryable := true
+		payload, errMarshal := json.Marshal(ErrorResponse{Error: ErrorDetail{
+			Message: errText, Type: "server_error", Code: typed.ErrorCode(), Retryable: &retryable,
+		}})
+		if errMarshal == nil {
+			return payload
+		}
+	}
 
 	if coreauth.IsTerminalAuthError(err) {
 		message := errText
@@ -689,6 +701,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 	if c != nil && c.Request != nil {
 		requestCtx = c.Request.Context()
 		parentCtx = coreauth.ConsumeTrafficClassHeader(parentCtx, c.Request.Header)
+		parentCtx = coreauth.ConsumeExecutionIDHeader(parentCtx, c.Request.Header)
 	}
 
 	if requestCtx != nil {

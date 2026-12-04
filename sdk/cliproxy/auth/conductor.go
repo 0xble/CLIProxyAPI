@@ -221,10 +221,13 @@ type Manager struct {
 	mu                        sync.RWMutex
 	selectorMu                sync.Mutex
 	trafficPickMu             sync.Mutex
-	trafficMu                 sync.Mutex
-	traffic                   trafficShapingState
-	configCooldownMu          sync.Mutex
-	syncSchedulerMu           sync.Mutex
+	// quotaBinderState holds bind-time reservations. It is created on first use.
+	quotaBinderOnce  sync.Once
+	quotaBinderState *quotaBinder
+	trafficMu        sync.Mutex
+	traffic          trafficShapingState
+	configCooldownMu sync.Mutex
+	syncSchedulerMu  sync.Mutex
 	// executionSeq stamps upstream dispatches with a monotonic sequence used
 	// to reject cooldown clears from executions dispatched before the cooldown.
 	executionSeq                atomic.Uint64

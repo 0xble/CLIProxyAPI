@@ -647,6 +647,64 @@ type RoutingConfig struct {
 	// over within its tier first. Tier-locked bindings always rebind on failover, so
 	// SessionAffinityRebindOn is ignored. Ignored when SessionAffinity is false.
 	SessionAffinityTierLocked bool `yaml:"session-affinity-tier-locked,omitempty" json:"session-affinity-tier-locked,omitempty"`
+
+	// QuotaRouting enables quota-aware binding for trusted Hermes routes. Disabled by default.
+	QuotaRouting QuotaRoutingConfig `yaml:"quota-routing,omitempty" json:"quota-routing,omitempty"`
+}
+
+// QuotaRoutingConfig configures bind-time quota scoring and per-client-key routing lanes.
+// Nothing in it takes effect unless Enabled is true. Every duration and threshold has a
+// built-in default, so an empty block enables scoring with the documented budget.
+type QuotaRoutingConfig struct {
+	// Enabled turns on client-key lanes, Hermes execution identity and bind-time scoring.
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// ClientKeys lists the client API keys that opt in. Requests on any other key keep
+	// today's routing, and Hermes routing headers on them are stripped and ignored.
+	ClientKeys []QuotaRoutingClientKey `yaml:"client-keys,omitempty" json:"client-keys,omitempty"`
+
+	// ExplorationBindsPerHour caps how many never-observed accounts may be explored
+	// per account per hour. Default 2. At most 1 exploration per account is in flight.
+	ExplorationBindsPerHour int `yaml:"exploration-binds-per-hour,omitempty" json:"exploration-binds-per-hour,omitempty"`
+
+	// MaxReadingAge is the oldest quota reading a scored bind will trust. Default and
+	// maximum 15m. Older readings are stale and ask for a refresh.
+	MaxReadingAge time.Duration `yaml:"max-reading-age,omitempty" json:"max-reading-age,omitempty"`
+
+	// WeeklyFloorPercent and ShortFloorPercent are the soft floors, in percent points
+	// of remaining quota. Default 10 and 10. A reading below either floor is not capacity.
+	WeeklyFloorPercent float64 `yaml:"weekly-floor-percent,omitempty" json:"weekly-floor-percent,omitempty"`
+	ShortFloorPercent  float64 `yaml:"short-floor-percent,omitempty" json:"short-floor-percent,omitempty"`
+
+	// PendingWindow is how long a granted bind reserves estimated usage. Default 1m.
+	PendingWindow time.Duration `yaml:"pending-window,omitempty" json:"pending-window,omitempty"`
+
+	// PendingWeeklyPercent and PendingShortPercent are the percent points reserved per
+	// granted bind inside the pending window. Default 2 and 5.
+	PendingWeeklyPercent float64 `yaml:"pending-weekly-percent,omitempty" json:"pending-weekly-percent,omitempty"`
+	PendingShortPercent  float64 `yaml:"pending-short-percent,omitempty" json:"pending-short-percent,omitempty"`
+
+	// RefreshWait bounds how long a stale reading may wait for the quota refresher.
+	// Default and maximum 15s.
+	RefreshWait time.Duration `yaml:"refresh-wait,omitempty" json:"refresh-wait,omitempty"`
+
+	// Allowance is the weekly quota in reference units used to turn remaining percent
+	// into spare per hour. BaselinePerHour is the forecast demand in the same units.
+	Allowance       float64 `yaml:"allowance,omitempty" json:"allowance,omitempty"`
+	BaselinePerHour float64 `yaml:"baseline-per-hour,omitempty" json:"baseline-per-hour,omitempty"`
+}
+
+// QuotaRoutingClientKey sets the routing attributes of one client API key.
+type QuotaRoutingClientKey struct {
+	// APIKey is the client key value exactly as listed in api-keys.
+	APIKey string `yaml:"api-key" json:"api-key"`
+	// IncludedOnly keeps every request on this key off paid upstream API-key credentials,
+	// including on hard exhaustion of the subscription accounts.
+	IncludedOnly bool `yaml:"included-only,omitempty" json:"included-only,omitempty"`
+	// RetryOwner lets requests on this key receive typed pre-send defers (quota_floor,
+	// traffic_defer) with Retry-After instead of the bounded in-request wait. Give it only
+	// to a caller that owns a durable retry, never to keys a child session can inherit.
+	RetryOwner bool `yaml:"retry-owner,omitempty" json:"retry-owner,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.
