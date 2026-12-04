@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	log "github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
+
 	executor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -463,5 +466,45 @@ func TestTrafficShapingExecutionDoesNotForwardClass(t *testing.T) {
 	_, err := m.Execute(ctx, []string{"claude"}, executor.Request{Model: model}, opts)
 	if err != nil || e.headers.Get(requestClassHeader) != "" || e.headers.Get("X-Keep") != "value" || opts.Headers.Get(requestClassHeader) != "background" {
 		t.Fatalf("header containment failed: %v", err)
+	}
+}
+
+func TestTrafficShapingLogsDeferralReasonsOncePerRequest(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(nil, &FillFirstSelector{}, nil)
+	m.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
+	clock := &trafficTestClock{now: time.Now()}
+	m.SetContinuityClockForTest(clock)
+	a := shapedAuth("traffic-log", false)
+	const model = "traffic-log-test-model"
+	if _, err := m.Register(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	registerSchedulerModels(t, "claude", model, a.ID)
+	m.trafficAccountFor(a.ID).sessions["other"] = clock.now
+	hook := logtest.NewGlobal()
+	defer hook.Reset()
+	oldLevel := log.GetLevel()
+	log.SetLevel(log.InfoLevel)
+	defer log.SetLevel(oldLevel)
+
+	bg, bgOpts := m.consumeTrafficClass(ctx, executor.Options{Headers: http.Header{"X-Session-Id": {"new"}, requestClassHeader: {"background"}}}, false)
+	if _, _, _, err := m.pickWithTraffic(bg, []string{"claude"}, model, bgOpts, nil); err != nil {
+		t.Fatalf("background pick must proceed after the wait: %v", err)
+	}
+	var deferred, proceeded []*log.Entry
+	for _, entry := range hook.AllEntries() {
+		switch entry.Message {
+		case "background request deferred by account traffic preference":
+			deferred = append(deferred, entry)
+		case "background request proceeding past account traffic preference":
+			proceeded = append(proceeded, entry)
+		}
+	}
+	if len(deferred) != 1 || len(proceeded) != 1 {
+		t.Fatalf("want 1 deferral and 1 proceed line, got %d and %d", len(deferred), len(proceeded))
+	}
+	if reasons, _ := deferred[0].Data["reasons"].([]string); len(reasons) == 0 || reasons[0] != "session_cap" {
+		t.Fatalf("deferral reasons = %v, want session_cap first", deferred[0].Data["reasons"])
 	}
 }
