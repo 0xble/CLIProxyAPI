@@ -9,23 +9,32 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - name: Checkout
+      - name: Checkout PR head
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+      # The full repository gate on the exact PR head: go test ./... -count=1,
+      # go vet ./..., build and -h smoke. Tests run on the committed tree,
+      # before the catalog refresh, with an empty HOME and no credentials.
+      - name: Full gate (bin/ci gate)
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          export GOMODCACHE="$(go env GOMODCACHE)" GOCACHE="$(go env GOCACHE)"
+          export HOME="$RUNNER_TEMP/cpa-gate-home" TMPDIR="$RUNNER_TEMP"
+          mkdir -p "$HOME"
+          ./bin/ci gate "$EXPECTED_SHA"
       - name: Refresh models catalog
         run: bash .github/scripts/refresh-model-catalogs.sh
-      - name: Routing policy regression tests
-        run: >-
-          go test ./sdk/cliproxy/auth ./sdk/api/handlers ./sdk/api/handlers/claude ./internal/api ./internal/api/handlers/management
-          ./internal/config ./internal/runtime/executor/helps
-          -run 'TrafficShaping|QuotaReserve|CreditExhausted|CreditPark|CreditResetDay|CodexOverload|LegacyCodexModel|ClaudeQuota|ChainedCPAPoolCooldown|Issue7017TrustedRetryAfter'
-          -count=1 -v
-      - name: Build
+      - name: Build with refreshed catalog
         run: |
           go build -o test-output ./cmd/server
           rm -f test-output
