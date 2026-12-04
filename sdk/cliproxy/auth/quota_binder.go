@@ -569,7 +569,11 @@ func (e *quotaDeferredError) Error() string {
 
 func (e *quotaDeferredError) ErrorCode() string   { return e.code }
 func (e *quotaDeferredError) IsRequestStop() bool { return true }
-func (e *quotaDeferredError) StatusCode() int     { return http.StatusServiceUnavailable }
+
+// PreSendDefer marks a typed pre-send stop; a deferral is retryable.
+func (e *quotaDeferredError) PreSendDefer() bool { return true }
+
+func (e *quotaDeferredError) StatusCode() int { return http.StatusServiceUnavailable }
 func (e *quotaDeferredError) SafeResponseHeaders() http.Header {
 	seconds := int((e.retryAfter + time.Second - 1) / time.Second)
 	if seconds < 1 {
@@ -589,8 +593,12 @@ func (e *quotaParkedError) Error() string {
 	return "request parked before send: " + e.reason
 }
 
-func (e *quotaParkedError) ErrorCode() string                { return e.reason }
-func (e *quotaParkedError) IsRequestStop() bool              { return true }
+func (e *quotaParkedError) ErrorCode() string   { return e.reason }
+func (e *quotaParkedError) IsRequestStop() bool { return true }
+
+// PreSendDefer marks a typed pre-send stop; a park is terminal.
+func (e *quotaParkedError) PreSendDefer() bool { return false }
+
 func (e *quotaParkedError) StatusCode() int                  { return http.StatusServiceUnavailable }
 func (e *quotaParkedError) SafeResponseHeaders() http.Header { return nil }
 

@@ -410,7 +410,11 @@ func (e *trafficDeferred) Error() string {
 // ErrorCode is the typed pre-send defer code. Only retry-owner client keys receive it.
 func (e *trafficDeferred) ErrorCode() string   { return "traffic_defer" }
 func (e *trafficDeferred) IsRequestStop() bool { return true }
-func (e *trafficDeferred) StatusCode() int     { return http.StatusServiceUnavailable }
+
+// PreSendDefer marks a typed pre-send stop; a traffic defer is retryable.
+func (e *trafficDeferred) PreSendDefer() bool { return true }
+
+func (e *trafficDeferred) StatusCode() int { return http.StatusServiceUnavailable }
 func (e *trafficDeferred) SafeResponseHeaders() http.Header {
 	retry := max(1, int((e.until.Sub(e.now)+time.Second-1)/time.Second))
 	return http.Header{"Retry-After": {strconv.Itoa(retry)}}
