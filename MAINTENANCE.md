@@ -1,5 +1,9 @@
 # Maintenance
 
+## CI gate
+
+The hosted `pr-test-build` workflow's `build` job runs `bin/ci gate` on the exact pull request head: `go test ./... -count=1`, `go vet ./...`, the server build and the `-h` smoke. Tests run on the committed tree, before the model catalog refresh, with an empty `HOME` and no credentials. The job then refreshes the catalog and repeats the native and Solaris builds. The `build` check on `main` is the only merge gate since the local semaphore gate was retired on 2026-12-02. PR #68 merged a regression the earlier routing-test subset missed.
+
 ## Current candidate: v8.1.15
 
 Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`2609fdf2`), `v8.1.14` (`c5e4a6d6`) and `v8.1.15` (`720de54a`) are merged over fork main `8c5c34f3a` (v8.1.10 plus CPA-001 and the quota-aware bind scoring from #68) as 5 sequential merge commits, so `git describe` stays on the newest upstream tag. v8.1.12 moves the Antigravity Hub client fallback to 2.37.0.
@@ -14,6 +18,7 @@ Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`26
 - `sdk/cliproxy/auth/conductor_tos_violation_test.go` (v8.1.15): upstream's new test passes `0` for CPA-001's cooldown argument, which keeps the upstream behavior under test.
 - `sdk/api/handlers/handlers.go`: the typed error body added with client-key lanes (#68) now renders only typed pre-send stops, marked by `PreSendDefer()`: traffic and quota defers as retryable, quota parks as terminal. It previously caught every coded error, which hid upstream's explicit scheduler rejection bodies (v8.1.15 `issue8669` tests) and rendered terminal OAuth failures as retryable `server_error` (`TestReproPermanentOAuthFailureClassification`, already failing on fork main `8c5c34f3a`).
 - `sdk/cliproxy/auth/conductor_execution.go`: a request-stop pick error, such as a retry-owner traffic defer, returns before lazy Antigravity catalog discovery, like a scheduler rejection.
+- PR #69 review follow-ups: a tier-locked config with a non-empty `session-affinity-rebind-on-models` logs 1 warning that the list is ignored. Tests render the real traffic defer, quota defer and quota park errors through `BuildErrorResponseBodyWithError`, pin that a tier-locked selector ignores the per-model list, and prove `pickNextMixedWithLazyDiscovery` applies traffic shaping.
 - Test adaptations: the plugin OAuth canonical-file test ignores CPA-008's `.auth-store.lock`; the CPA-002 wire-body test normalizes the billing header's `cch` and `cc_turn_index`, which upstream now advances per request; the no-copy audit reviews upstream's new UUID digest copy in `claude_credential_identity.go`, which also fails on the bare v8.1.15 tag; the Antigravity cold-start refresh test waits for the refreshed credential to persist before temp-directory cleanup, which raced the save's directory lock.
 
 Re-check: no CPA patch is equivalent in v8.1.11 through v8.1.15, so the active patches remain.

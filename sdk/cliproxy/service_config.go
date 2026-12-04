@@ -111,6 +111,9 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	}
 	if state.sessionAffinity && cfg.Routing.SessionAffinityTierLocked {
 		state.sessionAffinityTierLock = true
+		if len(cfg.Routing.SessionAffinityRebindOnModels) > 0 {
+			log.Warn("routing: session-affinity-rebind-on-models is ignored because session-affinity-tier-locked is enabled; tier-locked bindings always rebind on failover")
+		}
 	} else if state.sessionAffinity {
 		switch strings.ToLower(strings.TrimSpace(cfg.Routing.SessionAffinityRebindOn)) {
 		case coreauth.SessionAffinityRebindOnQuota:
