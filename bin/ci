@@ -11,7 +11,7 @@ case "${1:-gate}" in
     }
     go test ./... -count=1
     go vet ./...
-    build_dir=$(mktemp -d "${TMPDIR:-${HOME}/.hermes/cache/scratch}/cliproxyapi-ci.XXXXXX")
+    build_dir=$(mktemp -d "${TMPDIR:-/tmp}/cliproxyapi-ci.XXXXXX")
     trap 'rm -rf "$build_dir"' EXIT
     go build -o "$build_dir/cli-proxy-api" ./cmd/server
     "$build_dir/cli-proxy-api" -h >"$build_dir/help.txt" 2>&1
