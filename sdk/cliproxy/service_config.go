@@ -62,7 +62,7 @@ type routingRuntimeState struct {
 	sessionAffinityTTL            time.Duration
 	sessionAffinitySubagents      bool
 	sessionAffinityRebindOn       string
-	sessionAffinityTierLock  bool
+	sessionAffinityTierLock       bool
 	sessionAffinityRebindOnModels []string
 }
 
@@ -71,7 +71,8 @@ func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routin
 		s.sessionAffinity == other.sessionAffinity &&
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
-		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn
+		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn &&
+		s.sessionAffinityTierLock == other.sessionAffinityTierLock
 }
 
 func (s routingRuntimeState) equal(other routingRuntimeState) bool {
