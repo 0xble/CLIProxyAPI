@@ -60,6 +60,7 @@ var logFieldOrder = []string{
 	"operation", "upstream_host", "reused", "was_idle", "idle_time",
 	"media_session_id", "call_id", "peer", "state", "reason",
 	"cache_observation",
+	"reasons", "bound", "waited", "eligible_at",
 }
 
 var quotedLogFields = map[string]struct{}{
