@@ -299,6 +299,8 @@ func OptimizeCodexMultiAgentV2RequestForAuthDoc(doc *ojson.Doc, ctx context.Cont
 	optimized := multiagentv2.OptimizeCodexMultiAgentV2RequestDoc(doc, ctx, headers, cfg)
 	if isCompat {
 		multiagentv2.RewriteCodexMultiAgentV2InputDoc(doc, ctx, headers, cfg, true)
+	} else {
+		NormalizeCodexPlaintextAgentMessageContentDoc(doc)
 	}
 	return optimized
 }

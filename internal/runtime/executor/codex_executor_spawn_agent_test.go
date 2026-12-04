@@ -669,17 +669,13 @@ func assertCodexSpawnAgentRequestMessage(t *testing.T, payload []byte, enabled b
 	if message.Get("author").String() != "/root" || message.Get("recipient").String() != "/root/worker" || message.Get("internal_chat_message_metadata_passthrough.turn_id").String() != "turn_1" {
 		t.Fatalf("Codex executor changed agent message metadata: %s", payload)
 	}
-	if enabled {
-		if message.Get("content.1.type").String() != "input_text" || message.Get("content.1.text").String() != "delegated task" {
-			t.Fatalf("Codex executor did not normalize agent message content: %s", payload)
-		}
-		if message.Get("content.1.encrypted_content").Exists() {
-			t.Fatalf("Codex executor preserved encrypted_content: %s", payload)
-		}
-		return
+	// The fixture's "delegated task" is plain text, not OpenAI ciphertext, so it is
+	// surfaced as input_text whether or not the optimization is enabled (CPA-013).
+	if message.Get("content.1.type").String() != "input_text" || message.Get("content.1.text").String() != "delegated task" {
+		t.Fatalf("Codex executor did not normalize agent message content (optimization enabled=%v): %s", enabled, payload)
 	}
-	if message.Get("content.1.type").String() != "encrypted_content" || message.Get("content.1.encrypted_content").String() != "delegated task" {
-		t.Fatalf("disabled optimization changed agent message content: %s", payload)
+	if message.Get("content.1.encrypted_content").Exists() {
+		t.Fatalf("Codex executor preserved encrypted_content: %s", payload)
 	}
 }
 
