@@ -647,6 +647,33 @@ type RoutingConfig struct {
 	// over within its tier first. Tier-locked bindings always rebind on failover, so
 	// SessionAffinityRebindOn is ignored. Ignored when SessionAffinity is false.
 	SessionAffinityTierLocked bool `yaml:"session-affinity-tier-locked,omitempty" json:"session-affinity-tier-locked,omitempty"`
+
+	// QuotaRouting enables quota-aware binding for trusted Hermes routes. Disabled by default.
+	QuotaRouting QuotaRoutingConfig `yaml:"quota-routing,omitempty" json:"quota-routing,omitempty"`
+}
+
+// QuotaRoutingConfig configures bind-time quota scoring and per-client-key routing lanes.
+// Nothing in it takes effect unless Enabled is true.
+type QuotaRoutingConfig struct {
+	// Enabled turns on client-key lanes, Hermes execution identity and bind-time scoring.
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// ClientKeys lists the client API keys that opt in. Requests on any other key keep
+	// today's routing, and Hermes routing headers on them are stripped and ignored.
+	ClientKeys []QuotaRoutingClientKey `yaml:"client-keys,omitempty" json:"client-keys,omitempty"`
+}
+
+// QuotaRoutingClientKey sets the routing attributes of one client API key.
+type QuotaRoutingClientKey struct {
+	// APIKey is the client key value exactly as listed in api-keys.
+	APIKey string `yaml:"api-key" json:"api-key"`
+	// IncludedOnly keeps every request on this key off paid upstream API-key credentials,
+	// including on hard exhaustion of the subscription accounts.
+	IncludedOnly bool `yaml:"included-only,omitempty" json:"included-only,omitempty"`
+	// RetryOwner lets requests on this key receive typed pre-send defers (quota_floor,
+	// traffic_defer) with Retry-After instead of the bounded in-request wait. Give it only
+	// to a caller that owns a durable retry, never to keys a child session can inherit.
+	RetryOwner bool `yaml:"retry-owner,omitempty" json:"retry-owner,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

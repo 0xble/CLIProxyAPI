@@ -111,6 +111,9 @@ type authSelectionEligibility struct {
 	requiredKind     string
 	credentialPolicy string
 	disallowFreeAuth bool
+	// includedOnly comes from an included-only client key: paid upstream API-key
+	// credentials are never eligible, so no fallback ladder can reach them.
+	includedOnly bool
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -134,6 +137,9 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
 		eligibility.credentialPolicy, _ = ctx.Value(credentialPolicyContextKey{}).(string)
+		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
+			eligibility.includedOnly = request.lane.includedOnly
+		}
 	}
 	return eligibility
 }
@@ -146,6 +152,9 @@ func (e authSelectionEligibility) allows(auth *Auth) bool {
 		return false
 	}
 	if e.credentialPolicy != "" && !credentialPolicyAllows(e.credentialPolicy, auth) {
+		return false
+	}
+	if e.includedOnly && isAPIKeyAuth(auth) {
 		return false
 	}
 	return !e.disallowFreeAuth || !isFreeCodexAuth(auth)

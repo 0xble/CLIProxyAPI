@@ -88,6 +88,10 @@ type trafficRequest struct {
 	countOnly  bool
 	waited     time.Duration
 	enabled    bool
+	// lane is resolved from the authenticated client key, never from headers.
+	lane clientKeyLane
+	// executionID is the Hermes execution identity, kept only for opted-in keys.
+	executionID string
 }
 
 type trafficClassKey struct{}
@@ -167,7 +171,19 @@ func (m *Manager) consumeTrafficClass(ctx context.Context, opts cliproxyexecutor
 			}
 		}
 	}
+	executionID, hasExecutionID := ctx.Value(executionIDKey{}).(string)
+	if hasExecutionIDHeader(opts.Headers) {
+		// Clone so an SDK caller's header map is never mutated.
+		opts.Headers = opts.Headers.Clone()
+		if value := consumeExecutionIDHeader(opts.Headers); !hasExecutionID {
+			executionID = value
+		}
+	}
 	request := &trafficRequest{background: background, classified: classified, enabled: !m.HomeEnabled(), countOnly: countOnly}
+	request.lane = m.clientKeyLaneFor(ctx)
+	if request.lane.optedIn {
+		request.executionID = executionID
+	}
 	return context.WithValue(ctx, trafficRequestKey{}, request), opts
 }
 
@@ -384,6 +400,9 @@ type trafficDeferred struct {
 func (e *trafficDeferred) Error() string {
 	return "background request deferred by account traffic policy"
 }
+
+// ErrorCode is the typed pre-send defer code. Only retry-owner client keys receive it.
+func (e *trafficDeferred) ErrorCode() string   { return "traffic_defer" }
 func (e *trafficDeferred) IsRequestStop() bool { return true }
 func (e *trafficDeferred) StatusCode() int     { return http.StatusServiceUnavailable }
 func (e *trafficDeferred) SafeResponseHeaders() http.Header {
@@ -648,6 +667,11 @@ func (m *Manager) pickWithTraffic(ctx context.Context, providers []string, model
 		var deferred *trafficDeferred
 		if !errors.As(err, &deferred) {
 			return selected, executor, provider, err
+		}
+		// A retry-owner key holds a durable retry, so it gets the typed defer now
+		// instead of an in-request wait. Every other key keeps the bounded wait.
+		if request.lane.retryOwner {
+			return nil, nil, "", deferred
 		}
 		delay := min(deferred.until.Sub(clock.Now()), trafficWait-request.waited)
 		if delay <= 0 {
