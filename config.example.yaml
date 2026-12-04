@@ -245,6 +245,14 @@ routing:
   # Ignored when routing.session-affinity is false.
   session-affinity-tier-locked: false
 
+  # Keep a session whose request replays OpenAI-encrypted items (reasoning, multi-agent
+  # messages) inside its bound Codex credential's encryption domain. All Codex OAuth
+  # accounts share one domain; each Codex API key is its own. Such a session never moves
+  # across domains on transient failures or tier-lock reclaim, and gets a retryable 503
+  # with Retry-After while its whole domain is transiently unavailable. Quota, auth and
+  # permanent failures still fail over. Ignored when routing.session-affinity is false.
+  session-affinity-encryption-guard: true
+
   # Quota-aware binding for trusted Hermes routes. Disabled by default, and inert
   # for every client key not listed below. Hermes sends X-Hermes-Execution-Id and
   # X-Hermes-Request-Class; both are consumed here and never forwarded upstream.

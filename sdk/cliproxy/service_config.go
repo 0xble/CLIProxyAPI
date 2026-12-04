@@ -64,6 +64,7 @@ type routingRuntimeState struct {
 	sessionAffinityRebindOn       string
 	sessionAffinityTierLock       bool
 	sessionAffinityRebindOnModels []string
+	sessionAffinityEncryption     bool
 }
 
 func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routingRuntimeState) bool {
@@ -72,7 +73,8 @@ func (s routingRuntimeState) sameSelectorConfigExceptRebindOnModels(other routin
 		s.sessionAffinityTTL == other.sessionAffinityTTL &&
 		s.sessionAffinitySubagents == other.sessionAffinitySubagents &&
 		s.sessionAffinityRebindOn == other.sessionAffinityRebindOn &&
-		s.sessionAffinityTierLock == other.sessionAffinityTierLock
+		s.sessionAffinityTierLock == other.sessionAffinityTierLock &&
+		s.sessionAffinityEncryption == other.sessionAffinityEncryption
 }
 
 func (s routingRuntimeState) equal(other routingRuntimeState) bool {
@@ -82,10 +84,11 @@ func (s routingRuntimeState) equal(other routingRuntimeState) bool {
 
 func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	state := routingRuntimeState{
-		strategy:                 "round-robin",
-		sessionAffinityTTL:       time.Hour,
-		sessionAffinitySubagents: true,
-		sessionAffinityRebindOn:  coreauth.SessionAffinityRebindOnAny,
+		strategy:                  "round-robin",
+		sessionAffinityTTL:        time.Hour,
+		sessionAffinitySubagents:  true,
+		sessionAffinityRebindOn:   coreauth.SessionAffinityRebindOnAny,
+		sessionAffinityEncryption: true,
 	}
 	if cfg == nil {
 		return state
@@ -108,6 +111,9 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	}
 	if state.sessionAffinity && cfg.Routing.SessionAffinitySubagents != nil {
 		state.sessionAffinitySubagents = *cfg.Routing.SessionAffinitySubagents
+	}
+	if state.sessionAffinity && cfg.Routing.SessionAffinityEncryptionGuard != nil {
+		state.sessionAffinityEncryption = *cfg.Routing.SessionAffinityEncryptionGuard
 	}
 	if state.sessionAffinity && cfg.Routing.SessionAffinityTierLocked {
 		state.sessionAffinityTierLock = true
@@ -147,12 +153,13 @@ func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth
 	if state.sessionAffinity {
 		subagents := state.sessionAffinitySubagents
 		selector = coreauth.NewSessionAffinitySelectorWithConfig(coreauth.SessionAffinityConfig{
-			Fallback:         selector,
-			TTL:              state.sessionAffinityTTL,
-			SubagentAffinity: &subagents,
-			RebindOn:         state.sessionAffinityRebindOn,
-			TierLocked:       state.sessionAffinityTierLock,
-			RebindOnModels:   state.sessionAffinityRebindOnModels,
+			Fallback:               selector,
+			TTL:                    state.sessionAffinityTTL,
+			SubagentAffinity:       &subagents,
+			RebindOn:               state.sessionAffinityRebindOn,
+			TierLocked:             state.sessionAffinityTierLock,
+			RebindOnModels:         state.sessionAffinityRebindOnModels,
+			DisableEncryptionGuard: !state.sessionAffinityEncryption,
 		})
 	}
 	return selector
