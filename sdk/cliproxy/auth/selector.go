@@ -1264,14 +1264,18 @@ func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, block
 }
 
 func isAuthBlockedForModelForRequest(ctx context.Context, auth *Auth, model string, now time.Time, clientHeaders ...http.Header) (bool, blockReason, time.Time) {
-	blocked, reason, next := authAvailabilityForRequest(ctx, auth, model, now, clientHeaders...)
+	return isAuthBlockedForModelWithOptions(ctx, auth, model, now, false, clientHeaders...)
+}
+
+func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model string, now time.Time, ignoreTokenExpiry bool, clientHeaders ...http.Header) (bool, blockReason, time.Time) {
+	blocked, reason, next := authAvailabilityForRequest(ctx, auth, model, now, ignoreTokenExpiry, clientHeaders...)
 	if until := auth.CodexCreditParkedUntil(now); !until.IsZero() && (!blocked || !next.IsZero() && until.After(next)) {
 		return true, blockReasonCooldown, until
 	}
 	return blocked, reason, next
 }
 
-func authAvailabilityForRequest(ctx context.Context, auth *Auth, model string, now time.Time, clientHeaders ...http.Header) (bool, blockReason, time.Time) {
+func authAvailabilityForRequest(ctx context.Context, auth *Auth, model string, now time.Time, ignoreTokenExpiry bool, clientHeaders ...http.Header) (bool, blockReason, time.Time) {
 	if auth == nil {
 		return true, blockReasonOther, time.Time{}
 	}
@@ -1284,8 +1288,10 @@ func authAvailabilityForRequest(ctx context.Context, auth *Auth, model string, n
 	if hasUnauthorizedAuthFailure(auth) {
 		return true, blockReasonOther, time.Time{}
 	}
-	if exp, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
-		return true, blockReasonOther, time.Time{}
+	if !ignoreTokenExpiry {
+		if exp, ok := auth.AccessTokenExpirationTimeForRequest(ctx, clientHeaders...); ok && !exp.IsZero() && !exp.After(now) {
+			return true, blockReasonOther, time.Time{}
+		}
 	}
 	if authForce := effectiveAuthForceUntil(auth); authForce.After(now) && auth.NextRetryAfter.After(now) {
 		next := authForce

@@ -238,7 +238,7 @@ var trafficZone, trafficZoneErr = time.LoadLocation("America/Los_Angeles")
 // Called under m.mu (registered auth snapshot) and trafficMu (runtime state).
 func (m *Manager) trafficNight(ctx context.Context, day int, now, dawn time.Time) (night, rest string) {
 	state := &m.traffic
-	blocked, _, _ := authAvailabilityForRequest(ctx, m.auths[state.night], "", now)
+	blocked, _, _ := authAvailabilityForRequest(ctx, m.auths[state.night], "", now, false)
 	if state.day == day && (!blocked || !now.Before(dawn)) {
 		return state.night, state.daytimeSleep
 	}
@@ -254,7 +254,7 @@ func (m *Manager) trafficNight(ctx context.Context, day int, now, dawn time.Time
 		if !ok || !p.night {
 			continue
 		}
-		if blocked, _, _ := authAvailabilityForRequest(ctx, a, "", now); blocked {
+		if blocked, _, _ := authAvailabilityForRequest(ctx, a, "", now, false); blocked {
 			continue
 		}
 		ids = append(ids, id)
