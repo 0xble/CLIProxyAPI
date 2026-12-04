@@ -365,6 +365,13 @@ Retire only after released production source passes
 the same method, path and redaction contract. Source synchronization does not
 authorize configuration changes or binary activation.
 
+## Switch by hand
+
+1. Why gated: activation restarts the local gateway that serves every model client and holds OAuth credentials, so a bad build can lock out auth or drop traffic. Merge to `main` never activates it. Runtime activation stays a host-level manual switch.
+2. Staged deploy: build and verify the exact published fork SHA without touching the live service with `cliproxyapi-install --stage <full-sha>`. For an open draft PR use `cliproxyapi-install --stage --candidate-pr <n> <full-head-sha>`. Staging builds under `~/.local/share/cliproxyapi/releases/fork-<sha>` and leaves `active.json` alone. After approval, switch with `cliproxyapi-install <full-sha>`. It runs a start preflight and a private-port canary, records `previous.json`, swaps `active.json`, kickstarts `com.brianle.cliproxyapi`, and checks `cliproxyapi-check --inference`.
+3. Approver: Brian.
+4. Revert: a failed activation restores the previous release automatically. To revert a good activation, reinstall the prior build recorded in `~/.local/share/cliproxyapi/previous.json` with `cliproxyapi-install --allow-downgrade "$(jq -r .commit ~/.local/share/cliproxyapi/previous.json)"`. The flag is needed only when the prior build has an older upstream tag. Source rollback stays a reviewed revert PR.
+
 ## Update
 
 Fetch `origin` and `upstream` separately and record exact SHAs. Reconcile with the latest upstream RELEASE TAG, retaining justified fork changes and checking current upstream feedback for every active patch.
