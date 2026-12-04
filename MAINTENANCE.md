@@ -1,6 +1,21 @@
 # Maintenance
 
-## Current candidate: v8.1.10
+## Current candidate: v8.1.15
+
+Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`2609fdf2`), `v8.1.14` (`c5e4a6d6`) and `v8.1.15` (`720de54a`) are merged over fork main `8c5c34f3a` (v8.1.10 plus CPA-001 and the quota-aware bind scoring from #68) as 5 sequential merge commits, so `git describe` stays on the newest upstream tag. v8.1.12 moves the Antigravity Hub client fallback to 2.37.0.
+
+- `config.example.yaml` (v8.1.11): kept both. The fork's `session-affinity-tier-locked` and `quota-routing` blocks sit beside upstream's commented `session-affinity-rebind-on-models` example.
+- `sdk/cliproxy/auth/selector.go` (v8.1.11): kept both. Upstream's per-model "never" rebind list is ignored by a tier-locked selector, matching the fork rule that tier-locked bindings always rebind on failover. `SessionAffinityConfig` carries both `TierLocked` and `RebindOnModels`.
+- `sdk/cliproxy/service_config.go` (v8.1.11 follow-up): the selector comparison now includes the tier-lock flag, so toggling `session-affinity-tier-locked` recreates the selector. The weight test compares states with `equal`, because upstream's model list makes the state non-comparable.
+- `sdk/cliproxy/auth/conductor_execution.go` (v8.1.13): upstream's lazy Antigravity catalog discovery wraps the fork's traffic-shaped pick. Call sites use `pickNextMixedWithLazyDiscovery`, which calls `pickWithTraffic` for both attempts, so Claude traffic shaping and Antigravity lazy discovery both stay active.
+- `sdk/cliproxy/auth/selector.go` (v8.1.13): upstream's `isAuthBlockedForModelWithOptions(ignoreTokenExpiry)` now wraps the fork's availability check and still applies the Codex credit park (CPA-012) after it.
+- `sdk/cliproxy/service_executionregistry_test.go` (v8.1.14): kept the fork's two-phase heartbeat check, and the replacement-subscription wait uses the larger of the jittered retry window and upstream's `homeLifecycleTestTimeout`.
+- `sdk/auth/filestore.go` (v8.1.14): upstream's legacy extensionless-path cleanup reads the original file name, which the fork's locked save (CPA-008) now receives as a parameter.
+- `sdk/cliproxy/auth/conductor_tos_violation_test.go` (v8.1.15): upstream's new test passes `0` for CPA-001's cooldown argument, which keeps the upstream behavior under test.
+
+Re-check: no CPA patch is equivalent in v8.1.11 through v8.1.15, so the active patches remain.
+
+## Prior candidate: v8.1.10
 
 Merge upstream `v8.1.10` (`5a7bc062`) over fork main `170fd5df3` with release ancestry intact. The prior v8.1.9 candidate was not shipped because the bare upstream tag failed 46 tests in the 5 affected packages in the credential-free sandbox, and the verifier requires the latest upstream release. The v8.1.10 tag passes those 5 package checks.
 
