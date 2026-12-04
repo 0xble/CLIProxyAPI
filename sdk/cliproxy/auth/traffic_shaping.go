@@ -376,9 +376,10 @@ func (m *Manager) trafficDecision(a *Auth, p trafficPolicy, session string, pinn
 }
 
 type trafficDeferred struct {
-	until time.Time
-	now   time.Time
-	bound bool
+	until   time.Time
+	now     time.Time
+	bound   bool
+	reasons []string
 }
 
 func (e *trafficDeferred) Error() string {
@@ -474,7 +475,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 			if waited {
 				return proceedPastPreference(d.reasons, true, []*Auth{lowerBound})
 			}
-			return nil, &trafficDeferred{until: d.until, now: now, bound: true}
+			return nil, &trafficDeferred{until: d.until, now: now, bound: true, reasons: d.reasons}
 		}
 	}
 	var eligible []*Auth
@@ -488,7 +489,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 				if waited {
 					return proceedPastPreference(d.reasons, true, []*Auth{a})
 				}
-				return nil, &trafficDeferred{until: d.until, now: now, bound: true}
+				return nil, &trafficDeferred{until: d.until, now: now, bound: true, reasons: d.reasons}
 			}
 			if next.IsZero() || d.until.Before(next) {
 				next = d.until
@@ -505,7 +506,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 			if waited {
 				return proceedPastPreference(deferredReasons, false, softTier)
 			}
-			return nil, &trafficDeferred{until: next, now: now}
+			return nil, &trafficDeferred{until: next, now: now, reasons: deferredReasons}
 		}
 		log.WithField("candidate_count", len(softTier)).Debug("interactive request overriding account traffic preference")
 		eligible = softTier
@@ -648,6 +649,10 @@ func (m *Manager) pickWithTraffic(ctx context.Context, providers []string, model
 		var deferred *trafficDeferred
 		if !errors.As(err, &deferred) {
 			return selected, executor, provider, err
+		}
+		if request.waited == 0 {
+			// Once per request, at Info: the data that calibrates each soft limit.
+			log.WithFields(log.Fields{"reasons": deferred.reasons, "bound": deferred.bound, "eligible_at": deferred.until.Format(time.RFC3339)}).Info("background request deferred by account traffic preference")
 		}
 		delay := min(deferred.until.Sub(clock.Now()), trafficWait-request.waited)
 		if delay <= 0 {
