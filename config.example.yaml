@@ -240,6 +240,33 @@ routing:
   # Ignored when routing.session-affinity is false.
   session-affinity-tier-locked: false
 
+  # Quota-aware binding for trusted Hermes routes. Disabled by default, and inert
+  # for every client key not listed below. Hermes sends X-Hermes-Execution-Id and
+  # X-Hermes-Request-Class; both are consumed here and never forwarded upstream.
+  # An opted-in execution is scored once, at the cold bind, and the binding is kept
+  # across priority tiers while it is hard-available, including under tier lock.
+  quota-routing:
+    enabled: false
+    # Never-observed accounts may be explored this many times per account per hour.
+    exploration-binds-per-hour: 2
+    # Readings older than this are stale and refreshed before use. Maximum 15m.
+    max-reading-age: 15m
+    weekly-floor-percent: 10
+    short-floor-percent: 10
+    # Each granted bind reserves these percent points for the pending window, so a
+    # burst of cold binds sees decreasing headroom.
+    pending-window: 1m
+    pending-weekly-percent: 2
+    pending-short-percent: 5
+    refresh-wait: 15s
+    # Weekly allowance and forecast demand, in the same reference units.
+    allowance: 1
+    baseline-per-hour: 0.04
+    # Only listed keys opt in. included-only never reaches a paid upstream key.
+    # retry-owner receives typed pre-send defers; give it only to a caller that owns
+    # a durable retry and never to a key a child session can inherit.
+    client-keys: []
+
   # When true, unprefixed model requests only use credentials without a prefix (except when prefix == model name).
   force-model-prefix: false
 

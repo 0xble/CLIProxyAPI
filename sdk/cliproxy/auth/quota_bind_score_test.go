@@ -67,26 +67,28 @@ func TestQuotaBindBelowProjectedDemandHasNoSpare(t *testing.T) {
 
 func TestQuotaBindChooseRespectsTierSpareHeadroomAndStableTie(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	p := quotaBindBudget{maxAge: 15 * time.Minute, weeklyFloor: 10, shortFloor: 20, allowance: 1}
-	candidate := func(id, priority, provider string, weeklyUsed, shortUsed float64) quotaBindCandidate {
-		return quotaBindCandidate{auth: &Auth{ID: id, Provider: provider,
-			Attributes: map[string]string{"priority": priority},
-			Quota:      quotaBindReading(t, provider, now, weeklyUsed, shortUsed)}, budget: p}
+	p := quotaBindPolicy{maxAge: 15 * time.Minute, weeklyFloor: 10, shortFloor: 20, allowance: 1, baselinePerHour: 0}
+	row := func(id, priority, provider string, weeklyUsed, shortUsed float64) *Auth {
+		return &Auth{ID: id, Provider: provider, Attributes: map[string]string{"priority": priority},
+			Quota: quotaBindReading(t, provider, now, weeklyUsed, shortUsed)}
 	}
-	rows := []quotaBindCandidate{
-		candidate("other-family", "100", "claude", 0, 0),
-		candidate("below-floor", "90", "codex", 0, 85),
-		candidate("lower-priority", "0", "codex", 10, 10),
-		candidate("lower-spare", "1", "codex", 50, 5),
-		candidate("lower-headroom", "1", "codex", 40, 60),
-		candidate("b-stable", "1", "codex", 40, 50),
-		candidate("a-stable", "1", "codex", 40, 50),
+	rows := []*Auth{
+		row("other-family", "100", "claude", 0, 0),
+		row("below-floor", "90", "codex", 0, 85),
+		row("lower-priority", "0", "codex", 10, 10),
+		row("lower-spare", "1", "codex", 50, 5),
+		row("lower-headroom", "1", "codex", 40, 60),
+		row("b-stable", "1", "codex", 40, 50),
+		row("a-stable", "1", "codex", 40, 50),
 	}
-	if got, ok := chooseQuotaBind("codex", rows, now); !ok || got.auth.ID != "a-stable" {
-		t.Fatalf("chosen = %+v, found = %t", got, ok)
+	binder := &quotaBinder{}
+	got := binder.scoreQuotaBinding("codex", rows, p, false, "exec", now)
+	if got.auth == nil || got.auth.ID != "a-stable" {
+		t.Fatalf("chosen = %s class %s", got.auth.ID, got.class)
 	}
-	if got, ok := chooseQuotaBind("codex", rows[:2], now); ok || got.auth != nil {
-		t.Fatalf("expected no eligible credential, got %+v", got)
+	none := binder.scoreQuotaBinding("codex", rows[:2], p, false, "exec", now)
+	if none.auth != nil {
+		t.Fatalf("expected no eligible credential, got %+v", none)
 	}
 }
 

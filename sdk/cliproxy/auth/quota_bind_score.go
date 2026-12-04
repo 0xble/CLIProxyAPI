@@ -16,89 +16,109 @@ type quotaBindBudget struct {
 	allowance, baselinePerHour        float64
 }
 
+// quotaBindClass is the bind-time quota class of one hard-available account.
+type quotaBindClass int
+
+const (
+	// quotaClassIneligible marks a reading that rules the account out of a scored
+	// bind: a quota cooldown, a rejected weekly window, or an unusable budget.
+	quotaClassIneligible quotaBindClass = iota
+	// quotaClassNeverObserved has no reading at all. Only this class may explore.
+	quotaClassNeverObserved
+	// quotaClassStale has a reading that is too old, from the future, past a reset,
+	// or incomplete. It is never capacity proof and asks for a refresh.
+	quotaClassStale
+	// quotaClassBelowFloor is a known reading at or below a soft floor once pending
+	// binds are subtracted.
+	quotaClassBelowFloor
+	// quotaClassKnownZero is above both floors but has no forecast spare after
+	// baseline demand.
+	quotaClassKnownZero
+	// quotaClassPositive has positive spare per hour.
+	quotaClassPositive
+)
+
+func (c quotaBindClass) String() string {
+	switch c {
+	case quotaClassNeverObserved:
+		return "never_observed"
+	case quotaClassStale:
+		return "stale"
+	case quotaClassBelowFloor:
+		return "below_floor"
+	case quotaClassKnownZero:
+		return "known_zero"
+	case quotaClassPositive:
+		return "positive"
+	default:
+		return "ineligible"
+	}
+}
+
 type quotaBindScore struct {
 	sparePerHour   float64
 	shortRemaining float64
+	// headroom is the lower of the weekly and 5-hour points above their floors,
+	// net of pending binds. It ranks binds when no account has positive spare.
+	headroom     float64
+	shortResetAt time.Time
 }
 
-// The selection owner supplies only hard-eligible, included-only credentials
-// for one concrete route. Do not call this for an established warm binding.
-type quotaBindCandidate struct {
-	auth   *Auth
-	budget quotaBindBudget
-}
-
-type quotaBindChoice struct {
-	auth  *Auth
-	score quotaBindScore
-}
-
-func chooseQuotaBind(provider string, candidates []quotaBindCandidate, now time.Time) (best quotaBindChoice, ok bool) {
-	provider = strings.ToLower(strings.TrimSpace(provider))
-	for _, candidate := range candidates {
-		a := candidate.auth
-		if a == nil || a.ID == "" || !strings.EqualFold(a.Provider, provider) {
-			continue
-		}
-		score, known := scoreQuotaBind(provider, a.Quota, candidate.budget, now)
-		if !known || score.sparePerHour <= 0 {
-			continue
-		}
-		if !ok || betterQuotaBind(a, score, best) {
-			best = quotaBindChoice{auth: a, score: score}
-			ok = true
-		}
-	}
-	return best, ok
-}
-
-func betterQuotaBind(a *Auth, s quotaBindScore, b quotaBindChoice) bool {
-	if left, right := authPriority(a), authPriority(b.auth); left != right {
-		return left > right
-	}
-	if s.sparePerHour != b.score.sparePerHour {
-		return s.sparePerHour > b.score.sparePerHour
-	}
-	if s.shortRemaining != b.score.shortRemaining {
-		return s.shortRemaining > b.score.shortRemaining
-	}
-	return a.ID < b.auth.ID
-}
-
-// scoreQuotaBind is a quota comparison, not a spend fence or a reservation.
-// The caller still has to prove the credential's eligibility and hold the
-// admission lock across reservation. A score of zero is known, not unknown.
+// scoreQuotaBind reports the score of a known reading above both floors. It is
+// a quota comparison, not a spend fence or a reservation: the caller still has
+// to prove eligibility and hold the binder lock across reservation. A score of
+// zero is known, not unknown.
 func scoreQuotaBind(provider string, q QuotaState, p quotaBindBudget, now time.Time) (quotaBindScore, bool) {
-	if p.maxAge <= 0 || q.ObservedAt.IsZero() || q.ObservedAt.After(now) ||
-		(q.Exceeded && q.NextRecoverAt.IsZero()) ||
-		now.Sub(q.ObservedAt) > min(p.maxAge, 15*time.Minute) || q.NextRecoverAt.After(now) ||
+	class, score := classifyQuotaBind(provider, q, p, now)
+	return score, class == quotaClassPositive || class == quotaClassKnownZero
+}
+
+func classifyQuotaBind(provider string, q QuotaState, p quotaBindBudget, now time.Time) (quotaBindClass, quotaBindScore) {
+	if p.maxAge <= 0 ||
 		!validQuotaPercentage(p.weeklyFloor) || !validQuotaPercentage(p.shortFloor) ||
 		!validQuotaPercentage(p.pendingWeeklyPct) || !validQuotaPercentage(p.pendingShortPct) ||
 		!finiteNonnegative(p.baselinePerHour) || !finiteNonnegative(p.allowance) || p.allowance == 0 {
-		return quotaBindScore{}, false
+		return quotaClassIneligible, quotaBindScore{}
+	}
+	if (q.Exceeded && q.NextRecoverAt.IsZero()) || q.NextRecoverAt.After(now) {
+		return quotaClassIneligible, quotaBindScore{}
 	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "claude" {
 		if status := q.Signals["Anthropic-Ratelimit-Unified-7d-Status"]; status != "" && !isAllowedClaudeWindowStatus(status) {
-			return quotaBindScore{}, false
+			return quotaClassIneligible, quotaBindScore{}
 		}
+	}
+	if q.ObservedAt.IsZero() || len(q.Signals) == 0 {
+		return quotaClassNeverObserved, quotaBindScore{}
+	}
+	if q.ObservedAt.After(now) || now.Sub(q.ObservedAt) > min(p.maxAge, 15*time.Minute) {
+		return quotaClassStale, quotaBindScore{}
 	}
 	weekly, hasWeekly := weeklyQuotaReading(provider, q, now)
 	short, hasShort := bindShortQuotaReading(provider, q)
 	if !hasWeekly || !hasShort || !weekly.ResetAt.After(now) || !short.ResetAt.After(now) ||
 		weekly.ResetAt.Sub(q.ObservedAt) > 7*24*time.Hour || short.ResetAt.Sub(q.ObservedAt) > 5*time.Hour {
-		return quotaBindScore{}, false
+		return quotaClassStale, quotaBindScore{}
 	}
 	weeklySurplusPct := 100 - weekly.UsedPercent - p.pendingWeeklyPct - p.weeklyFloor
 	shortRemaining := 100 - short.UsedPercent - p.pendingShortPct
+	score := quotaBindScore{
+		shortRemaining: shortRemaining,
+		headroom:       min(weeklySurplusPct, shortRemaining-p.shortFloor),
+		shortResetAt:   short.ResetAt,
+	}
 	if weeklySurplusPct <= 0 || shortRemaining <= p.shortFloor {
-		return quotaBindScore{}, false
+		return quotaClassBelowFloor, score
 	}
-	sparePerHour := max(0, (weeklySurplusPct/100)*p.allowance/weekly.ResetAt.Sub(now).Hours()-p.baselinePerHour)
-	if !finiteNonnegative(sparePerHour) {
-		return quotaBindScore{}, false
+	score.sparePerHour = max(0, (weeklySurplusPct/100)*p.allowance/weekly.ResetAt.Sub(now).Hours()-p.baselinePerHour)
+	if !finiteNonnegative(score.sparePerHour) {
+		return quotaClassStale, quotaBindScore{}
 	}
-	return quotaBindScore{sparePerHour: sparePerHour, shortRemaining: shortRemaining}, true
+	if score.sparePerHour == 0 {
+		return quotaClassKnownZero, score
+	}
+	return quotaClassPositive, score
 }
 
 func bindShortQuotaReading(provider string, q QuotaState) (WeeklyQuotaReading, bool) {

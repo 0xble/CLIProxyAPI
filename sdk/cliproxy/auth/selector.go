@@ -2107,6 +2107,22 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	if err != nil {
 		return nil, err
 	}
+	// A cold bind or a genuine quota/auth failover is the only place a Hermes
+	// session is scored. Warm bindings return before reaching here.
+	if hermesID != "" {
+		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil && request.lane.optedIn {
+			if manager, _ := ctx.Value(quotaBindManagerKey{}).(*Manager); manager != nil {
+				scored, handled, errScore := manager.pickQuotaBind(ctx, provider, model, available, request.executionID, request.lane)
+				if errScore != nil {
+					return nil, errScore
+				}
+				if handled && scored != nil {
+					bind(scored.ID, true, false)
+					return s.pickWithAffinityReservation(ctx, provider, model, opts, available, scored, &reservation)
+				}
+			}
+		}
+	}
 	auth, err := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, &reservation)
 	if err != nil {
 		return nil, err

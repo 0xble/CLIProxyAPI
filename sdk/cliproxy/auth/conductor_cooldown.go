@@ -191,6 +191,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	} else {
 		cfg = cfg.CloneForRuntime()
 	}
+	applyQuotaRoutingConfig(&cfg.Routing.QuotaRouting)
 	m.mu.RLock()
 	oldCooldownStore := m.cooldownStore
 	m.mu.RUnlock()
@@ -2538,6 +2539,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		if !result.SkipQuotaObservation {
 			wasReserveExcluded, _ := isQuotaReserveExcluded(auth, now)
 			auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
+			m.recordQuotaBindReading(result.Provider, auth.ID, responseHeaders)
 			if modelState != nil {
 				modelState.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
 			}
