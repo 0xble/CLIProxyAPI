@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"strings"
@@ -70,7 +71,7 @@ func codexEncryptionDomain(auth *Auth) (string, bool) {
 // OpenAI-encrypted item, either as an item-level encrypted_content (reasoning,
 // compaction) or as an encrypted_content content part (multi-agent messages).
 func requestReplaysOpenAICiphertext(payload []byte) bool {
-	if len(payload) == 0 {
+	if !mayReplayEncryptedContent(payload) {
 		return false
 	}
 	input := ojson.GetBytesNoCopy(payload, "input")
@@ -93,6 +94,37 @@ func requestReplaysOpenAICiphertext(payload []byte) bool {
 		return !found
 	})
 	return found
+}
+
+// mayReplayEncryptedContent is the cheap prefilter for requestReplaysOpenAICiphertext. The
+// quoted key never matches an include list entry such as "reasoning.encrypted_content".
+func mayReplayEncryptedContent(payload []byte) bool {
+	return bytes.Contains(payload, []byte(`"encrypted_content"`))
+}
+
+// encryptionGuardMayApply reports whether a pick can need the guard, so the conductor
+// only tracks unavailable candidates for Codex requests that replay encrypted content.
+func (s *SessionAffinitySelector) encryptionGuardMayApply(includesCodex bool, originalRequest []byte) bool {
+	return s != nil && s.encryptionGuard && includesCodex && mayReplayEncryptedContent(originalRequest)
+}
+
+// isEncryptedContentRejection reports an upstream refusal to decrypt replayed content.
+// Such a binding is already in the wrong encryption domain, so keeping it cannot help.
+func isEncryptedContentRejection(err *Error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Code + " " + err.Message)
+	return strings.Contains(text, "thinking_signature_invalid") ||
+		strings.Contains(text, "invalid_encrypted_content") ||
+		strings.Contains(text, "could not be decrypted") ||
+		strings.Contains(text, "encrypted content for item")
+}
+
+// keepsBindingOnGuardedMove reports whether an in-domain move should leave the session
+// bound to its original credential, as rebind-on quota and never do for transient failures.
+func (s *SessionAffinitySelector) keepsBindingOnGuardedMove(ctx context.Context, auths []*Auth, model string, opts cliproxyexecutor.Options, boundAuthID, selectedAuthID string, now time.Time) bool {
+	return selectedAuthID != boundAuthID && s.shouldPreserveBindingWhenUnavailable(ctx, auths, model, opts, boundAuthID, now)
 }
 
 func isOpenAICiphertext(value ojson.Result) bool {

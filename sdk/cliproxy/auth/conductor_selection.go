@@ -2656,7 +2656,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	registryRef := registry.GetGlobalRegistry()
 	targetKey := canonicalSchedulingProvider(provider)
 	affinitySelector, hasAffinity := selector.(*SessionAffinitySelector)
-	trackTransientAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindOnQuotaOnly || affinitySelector.rebindNeverForModel(model) || affinitySelector.encryptionGuard)
+	trackTransientAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindOnQuotaOnly || affinitySelector.rebindNeverForModel(model) || affinitySelector.encryptionGuardMayApply(targetKey == "codex", opts.OriginalRequest))
 	_, weighted := selector.(*WeightedRoundRobinSelector)
 	if hasAffinity && affinitySelector != nil {
 		_, weighted = affinitySelector.fallback.(*WeightedRoundRobinSelector)
@@ -3164,7 +3164,8 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	}
 	registryRef := registry.GetGlobalRegistry()
 	affinitySelector, hasAffinity := selector.(*SessionAffinitySelector)
-	trackTransientAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindOnQuotaOnly || affinitySelector.rebindNeverForModel(model) || affinitySelector.encryptionGuard)
+	_, includesCodex := providerSet["codex"]
+	trackTransientAffinity := hasAffinity && affinitySelector != nil && (affinitySelector.rebindOnQuotaOnly || affinitySelector.rebindNeverForModel(model) || affinitySelector.encryptionGuardMayApply(includesCodex, opts.OriginalRequest))
 	_, weighted := selector.(*WeightedRoundRobinSelector)
 	if hasAffinity && affinitySelector != nil {
 		_, weighted = affinitySelector.fallback.(*WeightedRoundRobinSelector)

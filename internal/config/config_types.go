@@ -738,7 +738,8 @@ type RoutingConfig struct {
 	// domain: all Codex OAuth accounts share one, and each Codex API key is its own. The
 	// session moves only within that domain, skips a tier-lock reclaim across domains, and
 	// returns a retryable 503 with Retry-After while the whole domain is transiently
-	// unavailable. Quota, auth, and permanent failures still fail over.
+	// unavailable. Quota, auth, and permanent failures still fail over, and an upstream
+	// refusal to decrypt the replay releases the binding.
 	// Default: true. Ignored when SessionAffinity is false.
 	SessionAffinityEncryptionGuard *bool `yaml:"session-affinity-encryption-guard,omitempty" json:"session-affinity-encryption-guard,omitempty"`
 

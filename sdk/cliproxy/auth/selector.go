@@ -2100,7 +2100,11 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 			if opts.Metadata != nil && crossAccount {
 				opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
 			}
-			bind(guardedAuth.ID, true, crossAccount)
+			if s.keepsBindingOnGuardedMove(ctx, availabilityCandidates, model, opts, cachedAuthID, guardedAuth.ID, now) {
+				bind(cachedAuthID, false, cachedCrossAccount, cachedProvider)
+			} else {
+				bind(guardedAuth.ID, true, crossAccount)
+			}
 			entry.Infof("session-affinity: cache hit kept in encryption domain | session=%s bound_auth=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, guardedAuth.ID, provider, model)
 			return guardedAuth, nil
 		}
@@ -2236,6 +2240,12 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 					}
 				}
 			}
+			if !isSubagent && !isFork && (s.rebindNeverForModel(model) || (isAG && fallbackXA && !fallbackAffinityOnly && isAntigravityBindingProvider(fallbackProvider))) {
+				bind(cachedAuthID, false, fallbackXA, fallbackProvider)
+				errBound := s.unavailableBoundAuthError(ctx, availabilityCandidates, model, opts, cachedAuthID, now)
+				entry.Infof("session-affinity: fallback cache hit but bound auth unavailable, refusing failover | session=%s fallback=%s bound_auth=%s code=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), cachedAuthID, errBound.Code, provider, model)
+				return nil, errBound
+			}
 			if err == nil && (!isSubagent || s.subagentAffinity) {
 				if guardedAuth, guarded, errGuard := s.pickWithinEncryptionDomain(ctx, provider, model, opts, auths, allAvailable, cachedAuthID, now, &reservation); guarded {
 					if errGuard != nil {
@@ -2249,16 +2259,14 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 					if crossAccount && opts.Metadata != nil {
 						opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
 					}
-					bind(guardedAuth.ID, true, crossAccount)
+					if !isSubagent && !isFork && s.keepsBindingOnGuardedMove(ctx, availabilityCandidates, model, opts, cachedAuthID, guardedAuth.ID, now) {
+						bind(cachedAuthID, false, fallbackXA, fallbackProvider)
+					} else {
+						bind(guardedAuth.ID, true, crossAccount)
+					}
 					entry.Infof("session-affinity: fallback binding kept in encryption domain | session=%s fallback=%s bound_auth=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), cachedAuthID, guardedAuth.ID, provider, model)
 					return guardedAuth, nil
 				}
-			}
-			if !isSubagent && !isFork && (s.rebindNeverForModel(model) || (isAG && fallbackXA && !fallbackAffinityOnly && isAntigravityBindingProvider(fallbackProvider))) {
-				bind(cachedAuthID, false, fallbackXA, fallbackProvider)
-				errBound := s.unavailableBoundAuthError(ctx, availabilityCandidates, model, opts, cachedAuthID, now)
-				entry.Infof("session-affinity: fallback cache hit but bound auth unavailable, refusing failover | session=%s fallback=%s bound_auth=%s code=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), cachedAuthID, errBound.Code, provider, model)
-				return nil, errBound
 			}
 			if !isSubagent && !isFork && s.shouldPreserveBindingWhenUnavailable(ctx, availabilityCandidates, model, opts, cachedAuthID, now) {
 				auth, err := s.pickWithAffinityReservation(ctx, provider, model, opts, fallbackAuths, nil, &reservation)
@@ -3482,17 +3490,21 @@ func (s *SessionAffinitySelector) OnResult(res Result) {
 		nsModel = canonicalModelKey(raw)
 	}
 
-	if res.Error != nil && shouldSkipCredentialCooldown(res.Error) {
+	guardedCodexResult := !res.Success && s.encryptionGuard && strings.EqualFold(canonicalSchedulingProvider(res.Provider), "codex")
+	// A credential that cannot decrypt the replay is in the wrong encryption domain, so
+	// release the binding instead of preserving it, letting the session recover.
+	releaseForDecryption := guardedCodexResult && isEncryptedContentRejection(res.Error)
+	if !releaseForDecryption && res.Error != nil && shouldSkipCredentialCooldown(res.Error) {
 		// Request-scoped or caller-attributed failures are not evidence that the
 		// selected credential is unhealthy, so preserve both explicit and LCP bindings.
 		return
 	}
-	if !res.Success && (s.rebindNeverForModel(sessionAffinityResultModel(res)) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
+	if !releaseForDecryption && !res.Success && (s.rebindNeverForModel(sessionAffinityResultModel(res)) || (s.rebindOnQuotaOnly && !shouldRebindSessionAffinityOnError(res.Error))) {
 		// Under session-affinity-rebind-on: never (or quota on transient failures),
 		// keep the session bound to its original credential.
 		return
 	}
-	if !res.Success && s.encryptionGuard && strings.EqualFold(canonicalSchedulingProvider(res.Provider), "codex") && requestReplaysOpenAICiphertext(res.Options.OriginalRequest) {
+	if guardedCodexResult && !releaseForDecryption && requestReplaysOpenAICiphertext(res.Options.OriginalRequest) {
 		// Keep an encrypted-replay session bound to its failed credential: the next Pick
 		// moves it only within that credential's encryption domain (or holds it), which a
 		// dropped binding followed by a cold bind could not guarantee.
