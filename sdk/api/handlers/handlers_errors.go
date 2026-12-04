@@ -20,6 +20,9 @@ func statusFromError(err error) int {
 }
 
 func isAuthSelectionUnavailable(err error) bool {
+	if coreauth.IsExplicitSchedulerRejection(err) {
+		return false
+	}
 	type modelCooldownMarker interface {
 		IsModelCooldown() bool
 	}
@@ -37,8 +40,8 @@ func isAuthSelectionUnavailable(err error) bool {
 }
 
 func enrichAuthSelectionError(err error, providers []string, model string) error {
-	if err == nil {
-		return nil
+	if err == nil || coreauth.IsExplicitSchedulerRejection(err) {
+		return err
 	}
 
 	type modelCooldownMarker interface {

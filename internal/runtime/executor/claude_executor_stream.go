@@ -230,6 +230,17 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			helps.ObfuscateSensitiveWordsDoc(doc, matcher)
 		}
 	}
+	var stabilizedProfile *helps.ClaudeDeviceProfile
+	if confirmedClaudeCode && !cloaked && !wirePolicy.ExplicitNever && !wirePolicy.Uncloak && helps.ClaudeDeviceProfileStabilizationEnabled(e.cfg) {
+		resolvedProfile, errProfile := helps.ResolveClaudeDeviceProfileRequired(ctx, auth, apiKey, incomingHeaders, e.cfg)
+		if errProfile != nil {
+			return nil, errProfile
+		}
+		stabilizedProfile = &resolvedProfile
+		if errRewrite := rewriteClaudeBillingHeaderVersionDoc(doc, stabilizedProfile.Version(), cchSigning); errRewrite != nil {
+			return nil, errRewrite
+		}
+	}
 	cchBilling := ""
 	if cchSigning {
 		if !claudeCodeDetection.HelperProfile || claudeBodyNeedsBillingFallbackDoc(doc) {
@@ -281,7 +292,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return nil, err
 	}
-	if errHeaders := applyClaudeHeadersWithNativeProfile(
+	if errHeaders := applyClaudeHeadersWithDeviceProfile(
 		httpReq,
 		auth,
 		apiKey,
@@ -292,6 +303,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		incomingHeaders,
 		confirmedClaudeCode && !cloaked,
 		claudeCodeDetection.HelperProfile,
+		stabilizedProfile,
 		claudeSessionID,
 	); errHeaders != nil {
 		return nil, errHeaders
