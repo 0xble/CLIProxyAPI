@@ -516,7 +516,7 @@ func TestAntigravityContactSupportTOSViolationConductor(t *testing.T) {
 			}
 
 			res := &Result{Provider: "antigravity", Error: &Error{HTTPStatus: http.StatusForbidden, Message: structured403}}
-			applyRequestScopedActionToResult(err403, "", false, res)
+			applyRequestScopedActionToResult(err403, "", 0, false, res)
 			if res.Error.Code != "tos_violation" || !res.CredentialScope {
 				t.Fatalf("applyRequestScopedActionToResult = (code=%q credScope=%v), want (tos_violation, true)", res.Error.Code, res.CredentialScope)
 			}

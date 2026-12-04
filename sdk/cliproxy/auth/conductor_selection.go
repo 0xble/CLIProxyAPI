@@ -3715,8 +3715,8 @@ func (m *Manager) annotatePoolCooldownTerminalErrorWithAttemptedAt(ctx context.C
 	}
 	switch statusCodeFromError(lastErr) {
 	case http.StatusTooManyRequests:
-		
-	var marker interface{ IsModelCooldown() bool }
+
+		var marker interface{ IsModelCooldown() bool }
 		if errors.As(lastErr, &marker) && marker != nil && marker.IsModelCooldown() {
 			return lastErr
 		}
