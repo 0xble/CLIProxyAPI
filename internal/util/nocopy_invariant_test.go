@@ -114,12 +114,13 @@ var reviewedInPlaceByteWrites = map[string]reviewedInPlaceByteWrite{
 	"internal/runtime/executor/claude_executor_request.go":          {3, "shifts []string headers to insert a part; no byte of any payload is rewritten"},
 	"internal/runtime/executor/xai_executor_request.go":             {5, "copies streamed tokens into private scanner/quote scratch buffers; no byte of any payload is rewritten"},
 	"internal/runtime/executor/helps/antigravity_payload_order.go":  {2, "compacts the private doc.Bytes() serialization before key ordering, logging, or transport can retain any view"},
-	"internal/runtime/executor/helps/claude_credential_identity.go": {1, "copies key bytes into a local stack-allocated quote array for json.Unmarshal"},
+	"internal/runtime/executor/helps/claude_credential_identity.go": {2, "copies key bytes into a local stack-allocated quote array for json.Unmarshal, and a local SHA-256 digest into a fixed-size UUID array"},
 	"internal/runtime/executor/helps/claude_mcp_alias.go":           {1, "copies an HMAC sum into a local fixed-size digest array"},
 	"internal/runtime/executor/helps/sse_json_assembler.go":         {3, "shifts rawJSONCandidate structs inside a private candidate slice; no byte of any JSON payload is rewritten"},
 	"internal/client/codex/live/tcp_proxy.go":                       {1, "copies header and payload into a freshly allocated frame"},
 	"internal/home/client.go":                                       {1, "zeroes a secret buffer after json.Unmarshal has copied every value out"},
 	"internal/pluginstore/auth.go":                                  {1, "zeroes a locally built credential buffer after base64 encoding copied it out"},
+	"sdk/cliproxy/auth/conductor_home.go":                           {1, "shifts creditsCandidateEntry structs inside a local slice to prioritize the session-bound auth; no byte of any JSON payload is rewritten"},
 	"sdk/cliproxy/auth/selector_weighted.go":                        {2, "shifts []weightedPoolMember structs in the selector's private pool state to insert or remove a member; no byte of any payload is rewritten"},
 }
 

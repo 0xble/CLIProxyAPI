@@ -101,7 +101,7 @@ func TestRoutingRuntimeStateTierLockedAffinity(t *testing.T) {
 	if off.sessionAffinityTierLock {
 		t.Fatal("tier lock must be ignored while session-affinity is off")
 	}
-	if off == state {
+	if off.equal(state) {
 		t.Fatal("routing states should differ so a config change recreates the selector")
 	}
 }

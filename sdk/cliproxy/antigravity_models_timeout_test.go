@@ -1,6 +1,7 @@
 package cliproxy
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -600,6 +601,16 @@ func TestAntigravityColdStart_RefreshesExpiredTokenUsingAuthProxy(t *testing.T) 
 	if gotProxy, _ := refreshReceivedProxy.Load().(string); gotProxy != "http://127.0.0.1:9876" {
 		t.Fatalf("expected executor to receive proxy http://127.0.0.1:9876, got %q", gotProxy)
 	}
+
+	// Let the refreshed credential finish persisting before TempDir cleanup, so
+	// an in-flight save (and the fork's directory lock) cannot race RemoveAll.
+	authPath := filepath.Join(authDir, "antigravity.json")
+	for start := time.Now(); time.Since(start) < 2*time.Second; time.Sleep(10 * time.Millisecond) {
+		if raw, errRead := os.ReadFile(authPath); errRead == nil && bytes.Contains(raw, []byte("new-access-token")) {
+			break
+		}
+	}
+	svc.coreManager.StopAutoRefresh()
 }
 
 type mockAntigravityRefreshExecutor struct {

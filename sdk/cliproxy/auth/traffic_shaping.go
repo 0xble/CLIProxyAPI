@@ -238,7 +238,7 @@ var trafficZone, trafficZoneErr = time.LoadLocation("America/Los_Angeles")
 // Called under m.mu (registered auth snapshot) and trafficMu (runtime state).
 func (m *Manager) trafficNight(ctx context.Context, day int, now, dawn time.Time) (night, rest string) {
 	state := &m.traffic
-	blocked, _, _ := authAvailabilityForRequest(ctx, m.auths[state.night], "", now)
+	blocked, _, _ := authAvailabilityForRequest(ctx, m.auths[state.night], "", now, false)
 	if state.day == day && (!blocked || !now.Before(dawn)) {
 		return state.night, state.daytimeSleep
 	}
@@ -254,7 +254,7 @@ func (m *Manager) trafficNight(ctx context.Context, day int, now, dawn time.Time
 		if !ok || !p.night {
 			continue
 		}
-		if blocked, _, _ := authAvailabilityForRequest(ctx, a, "", now); blocked {
+		if blocked, _, _ := authAvailabilityForRequest(ctx, a, "", now, false); blocked {
 			continue
 		}
 		ids = append(ids, id)
@@ -410,7 +410,11 @@ func (e *trafficDeferred) Error() string {
 // ErrorCode is the typed pre-send defer code. Only retry-owner client keys receive it.
 func (e *trafficDeferred) ErrorCode() string   { return "traffic_defer" }
 func (e *trafficDeferred) IsRequestStop() bool { return true }
-func (e *trafficDeferred) StatusCode() int     { return http.StatusServiceUnavailable }
+
+// PreSendDefer marks a typed pre-send stop; a traffic defer is retryable.
+func (e *trafficDeferred) PreSendDefer() bool { return true }
+
+func (e *trafficDeferred) StatusCode() int { return http.StatusServiceUnavailable }
 func (e *trafficDeferred) SafeResponseHeaders() http.Header {
 	retry := max(1, int((e.until.Sub(e.now)+time.Second-1)/time.Second))
 	return http.Header{"Retry-After": {strconv.Itoa(retry)}}

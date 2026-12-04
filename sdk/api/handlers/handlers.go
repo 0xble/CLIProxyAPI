@@ -85,9 +85,15 @@ func BuildErrorResponseBodyWithError(status int, errText string, err error) []by
 
 	trimmed := strings.TrimSpace(errText)
 
-	var typed interface{ ErrorCode() string }
+	// Only typed pre-send stops (traffic and quota defers, quota parks) get this
+	// body. Other coded errors, such as scheduler rejections and terminal auth
+	// failures, keep their own rendering.
+	var typed interface {
+		ErrorCode() string
+		PreSendDefer() bool
+	}
 	if errors.As(err, &typed) && typed != nil && typed.ErrorCode() != "" {
-		retryable := true
+		retryable := typed.PreSendDefer()
 		payload, errMarshal := json.Marshal(ErrorResponse{Error: ErrorDetail{
 			Message: errText, Type: "server_error", Code: typed.ErrorCode(), Retryable: &retryable,
 		}})
