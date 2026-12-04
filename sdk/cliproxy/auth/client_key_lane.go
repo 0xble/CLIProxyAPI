@@ -70,6 +70,20 @@ func hasExecutionIDHeader(headers http.Header) bool {
 
 type executionIDKey struct{}
 
+// hermesExecutionMetadataKey carries an honored Hermes execution ID to the selector.
+// It is set only for opted-in client keys while quota routing is enabled.
+const hermesExecutionMetadataKey = "hermes_execution_id"
+
+// hermesSessionID turns an execution ID into the session-affinity identity. The
+// prefix keeps it apart from harness, body and LCP identities.
+func hermesSessionID(metadata map[string]any) string {
+	id, _ := metadata[hermesExecutionMetadataKey].(string)
+	if id = strings.TrimSpace(id); id == "" {
+		return ""
+	}
+	return "hermes-exec:" + id
+}
+
 // ConsumeExecutionIDHeader strips the Hermes execution header from handler-owned
 // headers and carries its value to the manager. The manager honors it only for
 // opted-in client keys.

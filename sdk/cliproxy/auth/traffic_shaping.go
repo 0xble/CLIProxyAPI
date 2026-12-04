@@ -181,8 +181,14 @@ func (m *Manager) consumeTrafficClass(ctx context.Context, opts cliproxyexecutor
 	}
 	request := &trafficRequest{background: background, classified: classified, enabled: !m.HomeEnabled(), countOnly: countOnly}
 	request.lane = m.clientKeyLaneFor(ctx)
-	if request.lane.optedIn {
+	if request.lane.optedIn && executionID != "" {
 		request.executionID = executionID
+		metadata := make(map[string]any, len(opts.Metadata)+1)
+		for key, value := range opts.Metadata {
+			metadata[key] = value
+		}
+		metadata[hermesExecutionMetadataKey] = executionID
+		opts.Metadata = metadata
 	}
 	return context.WithValue(ctx, trafficRequestKey{}, request), opts
 }

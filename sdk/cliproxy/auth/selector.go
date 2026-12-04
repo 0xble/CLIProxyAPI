@@ -1717,7 +1717,15 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 
 	// Explicit harness identities are absolute authority. The LCP matcher is only
 	// consulted when no header, body, or execution-session identity is present.
-	explicitID, explicitFallbackID, explicitAliasIDs := extractExplicitSessionIDsWithAliases(opts.Headers, opts.OriginalRequest, opts.Metadata)
+	// An honored Hermes execution ID outranks harness headers, body IDs and LCP.
+	hermesID := hermesSessionID(opts.Metadata)
+	var explicitID, explicitFallbackID string
+	var explicitAliasIDs []string
+	if hermesID != "" {
+		explicitID = hermesID
+	} else {
+		explicitID, explicitFallbackID, explicitAliasIDs = extractExplicitSessionIDsWithAliases(opts.Headers, opts.OriginalRequest, opts.Metadata)
+	}
 	if explicitID == "" {
 		if auth, handled, errLCP := s.pickLCP(ctx, provider, model, opts, auths, entry, &reservation, isKeepalive); handled || errLCP != nil {
 			return auth, errLCP
@@ -1786,7 +1794,13 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 	if err != nil && !s.rebindOnNever && !isKeepalive {
 		return nil, err
 	}
+	// Hermes sessions check their warm binding across every tier before tier
+	// narrowing, so a tier-locked selector never reclaims a warm lower-tier bind.
+	warmCandidates := available
 	available = s.bindableAuths(available)
+	if hermesID == "" {
+		warmCandidates = available
+	}
 	fallbackAuths := highestPriorityAuths(available)
 
 	modelKey := canonicalModelKey(model)
@@ -1919,14 +1933,14 @@ func (s *SessionAffinitySelector) Pick(ctx context.Context, provider, model stri
 		}
 	}
 	if cacheHit {
-		for _, auth := range available {
+		for _, auth := range warmCandidates {
 			if auth.ID == cachedAuthID {
 				if cachedCrossAccount && opts.Metadata != nil {
 					opts.Metadata[cliproxyexecutor.CrossAccountFailoverMetadataKey] = true
 				}
 				bind(auth.ID, true, cachedCrossAccount)
 				entry.Infof("session-affinity: cache hit | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
-				return s.pickWithAffinityReservation(ctx, provider, model, opts, available, auth, &reservation)
+				return s.pickWithAffinityReservation(ctx, provider, model, opts, warmCandidates, auth, &reservation)
 			}
 		}
 		if s.rebindOnNever || (isAG && cachedCrossAccount && !aliasAffinityOnly) {
@@ -3399,8 +3413,15 @@ func (s *SessionAffinitySelector) peekRequestBinding(providers []string, model s
 		return ""
 	}
 
-	info, _ := cliproxysession.ExtractSessionInfo(opts.Headers, opts.OriginalRequest, opts.Metadata)
-	primaryID, fallbackID, aliases := explicitSessionIDsFromInfo(info, opts.OriginalRequest)
+	var info cliproxysession.SessionInfo
+	var primaryID, fallbackID string
+	var aliases []string
+	if hermesID := hermesSessionID(opts.Metadata); hermesID != "" {
+		primaryID = hermesID
+	} else {
+		info, _ = cliproxysession.ExtractSessionInfo(opts.Headers, opts.OriginalRequest, opts.Metadata)
+		primaryID, fallbackID, aliases = explicitSessionIDsFromInfo(info, opts.OriginalRequest)
+	}
 	if primaryID == "" && s.matcher != nil {
 		turns := cliproxysession.ExtractCanonicalTurns(opts.SourceFormat, opts.OriginalRequest)
 		fingerprints, minPrefixLength, tailFingerprints, envDigest := s.matcher.PrepareExt(turns)
