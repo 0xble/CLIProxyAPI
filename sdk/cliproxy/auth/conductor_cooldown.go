@@ -192,6 +192,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 		cfg = cfg.CloneForRuntime()
 	}
 	applyQuotaRoutingConfig(&cfg.Routing.QuotaRouting)
+	applyCodexCreditGuardConfig(cfg)
 	m.mu.RLock()
 	oldCooldownStore := m.cooldownStore
 	m.mu.RUnlock()

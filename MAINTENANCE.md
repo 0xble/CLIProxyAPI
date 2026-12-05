@@ -335,6 +335,13 @@ This fork supplies the local gateway build from fork `main` and tracks upstream 
   - A quota or credit failover from one API key to another organization's key, or to OAuth, still sends the old ciphertext and fails. Strip-and-retry (drop encrypted reasoning, keep readable summaries, retry once on `thinking_signature_invalid`) would rescue reasoning-only histories but not encrypted multi-agent messages.
 - Retirement condition: retire the routing half when a released upstream keeps encrypted-replay sessions within one encryption domain under mixed OAuth and API-key pools. Retire the request half when upstream stops sending non-ciphertext `encrypted_content` parts to native OpenAI by default.
 
+### CPA-014 — fail closed before Codex OAuth credit spillover
+
+- Required behavior: when `codex.credit-guard.enabled` is true, account selection reads the latest Codex quota signals. Speed-tier requests (`service_tier` other than `auto`, `default`, `standard`, or `flex`) exclude OAuth accounts with purchased credits when their plan is exhausted, near its limit, older than 30 minutes, or unobserved, and exclude any OAuth account whose latest reading lacks a credit-status signal. Normal-speed requests may use a plan-exhausted account only when its normalized email is in `allow-credit-draw`, and treat a plan-exhausted reading without a credit-status signal as holding credits. Codex API-key auths and other providers are unaffected.
+- Failure behavior: if a speed-tier request has no plan-funded Codex OAuth account, return HTTP 429 with code `fast_tier_plan_exhausted` before the upstream request. The client can retry once at normal speed. Unknown future service tiers fail closed as speed tiers.
+- Verification: `TestCodexCreditGuard*` in `sdk/cliproxy/auth/codex_credit_guard_test.go` covers fresh, stale, missing, exhausted, allowlisted, API-key, and refusal paths. The config remains disabled by default and must be enabled only with a verified account allowlist.
+- Retirement condition: retire when upstream provides equivalent plan-only admission and per-account credit controls that pass the same no-spill regressions.
+
 Use stable IDs `CPA-014` and onward for future logical patches.
 Upstream maintenance-contract issue/PR associations: none found when checked 2026-09-13.
 Retain this contract while maintaining the fork. Retire behavioral patches only after a released upstream implementation passes their complete regression contract.
