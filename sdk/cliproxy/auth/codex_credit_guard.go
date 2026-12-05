@@ -8,6 +8,7 @@ import (
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
@@ -145,25 +146,54 @@ func (e *codexCreditGuardError) StatusCode() int                  { return http.
 func (e *codexCreditGuardError) SafeResponseHeaders() http.Header { return nil }
 
 // codexCreditGuardPickError replaces a failed pick for a speed-tier request
-// with the typed refusal when the guard holds back a Codex account, so the
-// client drops to normal speed instead of seeing a generic no-auth error. It
-// applies after failed attempts too: the remaining accounts would bill credits.
-func (m *Manager) codexCreditGuardPickError(providers []string, opts cliproxyexecutor.Options, errPick error) error {
-	if errPick == nil || isRequestStopError(errPick) || codexCreditGuard.Load() == nil || !codexSpeedTierRequested(opts) || !containsProvider(normalizeProviderKeys(providers), "codex") {
+// with the typed refusal when the guard is what left the request without an
+// account, so the client drops to normal speed instead of seeing a generic
+// no-auth error. That holds when an untried candidate for this request is
+// guard-blocked and every other candidate is an OAuth Codex account, including
+// after failed attempts on plan accounts. While an API-key or other-provider
+// candidate remains, the original error stands so ordinary failover and retry
+// are unchanged.
+func (m *Manager) codexCreditGuardPickError(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, errPick error) error {
+	if errPick == nil || isRequestStopError(errPick) || codexCreditGuard.Load() == nil || !codexSpeedTierRequested(opts) {
 		return errPick
 	}
+	providerSet := make(map[string]struct{}, len(providers))
+	for _, provider := range normalizeProviderKeys(providers) {
+		providerSet[provider] = struct{}{}
+	}
+	if _, ok := providerSet["codex"]; !ok {
+		return errPick
+	}
+	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	var refused *Auth
 	for _, auth := range m.auths {
-		if isAuthDisabled(auth) || !codexCreditGuardBlocks(auth, true, now) {
+		if isAuthDisabled(auth) || (pinnedAuthID != "" && auth.ID != pinnedAuthID) {
 			continue
 		}
-		_, email := auth.AccountInfo()
-		log.WithFields(log.Fields{"auth": auth.ID, "account": email}).Warn("codex credit guard: speed tier refused before send")
-		return &codexCreditGuardError{}
+		if _, ok := providerSet[canonicalSchedulingProvider(executorKeyFromAuth(auth))]; !ok {
+			continue
+		}
+		if !eligibility.allowsBeforeCreditGuard(auth, model) || (model != "" && !m.authSupportsRouteModel(registryRef, auth, model)) {
+			continue
+		}
+		if !isCodexPlanAuth(auth) {
+			return errPick
+		}
+		if _, attempted := tried[auth.ID]; !attempted && refused == nil && codexCreditGuardBlocks(auth, true, now) {
+			refused = auth
+		}
 	}
-	return errPick
+	if refused == nil {
+		return errPick
+	}
+	_, email := refused.AccountInfo()
+	log.WithFields(log.Fields{"auth": refused.ID, "account": email}).Warn("codex credit guard: speed tier refused before send")
+	return &codexCreditGuardError{}
 }
 
 // codexCreditGuardBlocksSelected judges an account Home selected. Home payloads

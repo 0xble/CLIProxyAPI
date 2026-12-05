@@ -217,3 +217,41 @@ func TestCodexCreditGuardRefusalSurvivesEarlierAttempts(t *testing.T) {
 		t.Fatal("an earlier upstream error would replace the guard refusal")
 	}
 }
+
+func TestCodexCreditGuardKeepsFailoverErrorWhileAPIKeyCandidateRemains(t *testing.T) {
+	enableCodexCreditGuard(t)
+	model := "gpt-guard-apikey"
+	registerSchedulerModels(t, "codex", model, "api-key", "credits-only")
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	for _, auth := range []*Auth{
+		{ID: "api-key", Provider: "codex", Attributes: map[string]string{AttributeAPIKey: "sk"}},
+		codexGuardAuth("credits-only", "c@example.com", time.Minute, codexGuardSignals(true, 100)),
+	} {
+		if _, err := manager.Register(context.Background(), auth); err != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, err)
+		}
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	upstream := errors.New("upstream 500")
+	err := manager.codexCreditGuardPickError(context.Background(), []string{"codex"}, model, opts, map[string]struct{}{"api-key": {}}, upstream)
+	if err != upstream {
+		t.Fatalf("pick error with an API-key candidate = %v, want the original error", err)
+	}
+}
+
+func TestCodexCreditGuardIgnoresGuardedAccountsOutsideTheRequest(t *testing.T) {
+	enableCodexCreditGuard(t)
+	registerSchedulerModels(t, "codex", "gpt-guard-other", "credits-other-model")
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	if _, err := manager.Register(context.Background(), codexGuardAuth("credits-other-model", "c@example.com", time.Minute, codexGuardSignals(true, 100))); err != nil {
+		t.Fatalf("Register error = %v", err)
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	noAuth := &Error{Code: "auth_not_found", Message: "no auth available"}
+	err := manager.codexCreditGuardPickError(context.Background(), []string{"codex"}, "gpt-guard-requested", opts, map[string]struct{}{}, noAuth)
+	if err != error(noAuth) {
+		t.Fatalf("pick error for an unrelated model = %v, want the original error", err)
+	}
+}

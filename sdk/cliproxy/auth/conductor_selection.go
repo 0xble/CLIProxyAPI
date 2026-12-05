@@ -150,6 +150,11 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 }
 
 func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
+	return e.allowsBeforeCreditGuard(auth, model) && !codexCreditGuardBlocks(auth, e.speedTier, time.Now())
+}
+
+// allowsBeforeCreditGuard applies every eligibility rule except codex.credit-guard.
+func (e authSelectionEligibility) allowsBeforeCreditGuard(auth *Auth, model string) bool {
 	if auth == nil {
 		return false
 	}
@@ -163,9 +168,6 @@ func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
 		return false
 	}
 	if e.disallowFreeAuth && isFreeCodexAuth(auth) {
-		return false
-	}
-	if codexCreditGuardBlocks(auth, e.speedTier, time.Now()) {
 		return false
 	}
 	return auth.allowsModelProtocol(model, e.decisions)
