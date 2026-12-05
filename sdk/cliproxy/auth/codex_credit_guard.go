@@ -63,11 +63,14 @@ func codexSpeedTierRequested(opts cliproxyexecutor.Options) bool {
 
 // codexCreditState summarizes the last passive quota reading of a Codex account.
 type codexCreditState struct {
-	observed   bool
-	age        time.Duration
-	hasCredits bool
-	exhausted  bool
-	usedMax    float64
+	observed bool
+	age      time.Duration
+	// creditKnown is set only when the reading carries a credit-status signal.
+	// A reading with usage signals alone says nothing about credits.
+	creditKnown bool
+	hasCredits  bool
+	exhausted   bool
+	usedMax     float64
 }
 
 func readCodexCreditState(auth *Auth, now time.Time) codexCreditState {
@@ -76,7 +79,10 @@ func readCodexCreditState(auth *Auth, now time.Time) codexCreditState {
 		return codexCreditState{}
 	}
 	state := codexCreditState{observed: true, age: now.Sub(auth.Quota.ObservedAt)}
-	state.hasCredits = quotaSignalTrue(signals["X-Codex-Credits-Has-Credits"]) || quotaSignalTrue(signals["X-Codex-Credits-Unlimited"])
+	hasCredits, hasCreditsKnown := signals["X-Codex-Credits-Has-Credits"]
+	unlimited, unlimitedKnown := signals["X-Codex-Credits-Unlimited"]
+	state.creditKnown = (hasCreditsKnown && strings.TrimSpace(hasCredits) != "") || (unlimitedKnown && strings.TrimSpace(unlimited) != "")
+	state.hasCredits = quotaSignalTrue(hasCredits) || quotaSignalTrue(unlimited)
 	for _, key := range []string{"X-Codex-Primary-Used-Percent", "X-Codex-Secondary-Used-Percent"} {
 		if used, ok := parseQuotaFloat(signals[key]); ok && used > state.usedMax {
 			state.usedMax = used
@@ -106,7 +112,7 @@ func codexCreditGuardBlocks(auth *Auth, speedTier bool, now time.Time) bool {
 	}
 	state := readCodexCreditState(auth, now)
 	if speedTier {
-		if !state.observed {
+		if !state.observed || !state.creditKnown {
 			return true
 		}
 		if !state.hasCredits {
@@ -115,7 +121,8 @@ func codexCreditGuardBlocks(auth *Auth, speedTier bool, now time.Time) bool {
 		return state.exhausted || state.usedMax >= codexSpeedTierHeadroomPercent || state.age > codexSpeedTierReadingMaxAge
 	}
 	// An account with no reading yet stays eligible: its first response records one.
-	if !state.observed || !state.hasCredits || !state.exhausted {
+	// Past the plan limit, an unknown credit status counts as holding credits.
+	if !state.observed || !state.exhausted || (state.creditKnown && !state.hasCredits) {
 		return false
 	}
 	_, email := auth.AccountInfo()

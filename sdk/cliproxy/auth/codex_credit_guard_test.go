@@ -58,6 +58,11 @@ func TestCodexCreditGuardBlocks(t *testing.T) {
 		{"normal with plan headroom", codexGuardAuth("a", "x@example.com", fresh, codexGuardSignals(true, 99)), false, false},
 		{"normal with no reading", codexGuardAuth("a", "x@example.com", 0, nil), false, false},
 		{"normal past limit without credits", codexGuardAuth("a", "x@example.com", fresh, codexGuardSignals(false, 100)), false, false},
+		{"speed with usage-only reading", codexGuardAuth("a", "x@example.com", fresh, map[string]string{"X-Codex-Primary-Used-Percent": "10", "X-Codex-Plan-Type": "pro"}), true, true},
+		{"speed with empty credit signal", codexGuardAuth("a", "x@example.com", fresh, map[string]string{"X-Codex-Credits-Has-Credits": " ", "X-Codex-Primary-Used-Percent": "10"}), true, true},
+		{"normal under limit with usage-only reading", codexGuardAuth("a", "x@example.com", fresh, map[string]string{"X-Codex-Primary-Used-Percent": "10"}), false, false},
+		{"normal past limit with usage-only reading, not allowlisted", codexGuardAuth("a", "x@example.com", fresh, map[string]string{"X-Codex-Primary-Used-Percent": "100"}), false, true},
+		{"normal past limit with usage-only reading, allowlisted", codexGuardAuth("a", "allowed@example.com", fresh, map[string]string{"X-Codex-Primary-Used-Percent": "100"}), false, false},
 		{"api key account untouched", &Auth{ID: "k", Provider: "codex", Attributes: map[string]string{AttributeAPIKey: "sk"}}, true, false},
 		{"other provider untouched", &Auth{ID: "c", Provider: "claude"}, true, false},
 	}
