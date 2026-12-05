@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -137,20 +138,78 @@ func (e *codexCreditGuardError) StatusCode() int                  { return http.
 func (e *codexCreditGuardError) SafeResponseHeaders() http.Header { return nil }
 
 // codexCreditGuardPickError replaces a failed pick for a speed-tier request
-// with the typed refusal when the guard excluded at least 1 Codex account.
+// with the typed refusal when the guard holds back a Codex account, so the
+// client drops to normal speed instead of seeing a generic no-auth error. It
+// applies after failed attempts too: the remaining accounts would bill credits.
 func (m *Manager) codexCreditGuardPickError(providers []string, opts cliproxyexecutor.Options, errPick error) error {
-	if errPick == nil || codexCreditGuard.Load() == nil || !codexSpeedTierRequested(opts) || !containsProvider(normalizeProviderKeys(providers), "codex") {
+	if errPick == nil || isRequestStopError(errPick) || codexCreditGuard.Load() == nil || !codexSpeedTierRequested(opts) || !containsProvider(normalizeProviderKeys(providers), "codex") {
 		return errPick
 	}
 	now := time.Now()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, auth := range m.auths {
-		if !isAuthDisabled(auth) && codexCreditGuardBlocks(auth, true, now) {
-			_, email := auth.AccountInfo()
-			log.WithFields(log.Fields{"auth": auth.ID, "account": email}).Warn("codex credit guard: speed tier refused before send")
-			return &codexCreditGuardError{}
+		if isAuthDisabled(auth) || !codexCreditGuardBlocks(auth, true, now) {
+			continue
 		}
+		_, email := auth.AccountInfo()
+		log.WithFields(log.Fields{"auth": auth.ID, "account": email}).Warn("codex credit guard: speed tier refused before send")
+		return &codexCreditGuardError{}
 	}
 	return errPick
+}
+
+// codexCreditGuardBlocksSelected judges an account Home selected. Home payloads
+// may omit the passive quota reading, so the locally registered copy of the
+// account, which records it, decides when there is one.
+func (m *Manager) codexCreditGuardBlocksSelected(auth *Auth, speedTier bool) bool {
+	if auth == nil || codexCreditGuard.Load() == nil {
+		return false
+	}
+	m.mu.RLock()
+	local := m.auths[strings.TrimSpace(auth.ID)]
+	m.mu.RUnlock()
+	if local != nil {
+		auth = local
+	}
+	return codexCreditGuardBlocks(auth, speedTier, time.Now())
+}
+
+// pickHomeDispatchSelection applies codex.credit-guard to Home dispatch: a
+// selection the guard rejects is released and Home is asked again without it.
+func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, opts cliproxyexecutor.Options) (*HomeDispatchSelection, error) {
+	if m == nil || codexCreditGuard.Load() == nil {
+		return m.pickHomeDispatchSelectionUnguarded(ctx, model, opts)
+	}
+	speedTier := codexSpeedTierRequested(opts)
+	guarded := make(map[string]struct{})
+	homeAuthCount := homeAuthCountFromMetadata(opts.Metadata)
+	for {
+		selection, errSelection := m.pickHomeDispatchSelectionUnguarded(ctx, model, opts)
+		if errSelection != nil {
+			if speedTier && len(guarded) > 0 && !isRequestStopError(errSelection) {
+				return nil, &codexCreditGuardError{}
+			}
+			return nil, errSelection
+		}
+		auth := selection.CloneAuth()
+		if !m.codexCreditGuardBlocksSelected(auth, speedTier) {
+			return selection, nil
+		}
+		authID := strings.TrimSpace(auth.ID)
+		_, email := auth.AccountInfo()
+		log.WithFields(log.Fields{"auth": authID, "account": email, "speed_tier": speedTier}).Info("codex credit guard: Home selection skipped")
+		if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, "codex_credit_guard"); errEnd != nil {
+			return nil, errEnd
+		}
+		if _, repeated := guarded[authID]; repeated || authID == "" {
+			if speedTier {
+				return nil, &codexCreditGuardError{}
+			}
+			return nil, &Error{Code: "auth_not_found", Message: "no auth available within codex credit guard"}
+		}
+		guarded[authID] = struct{}{}
+		homeAuthCount++
+		opts = withHomeExcludedAuthIDs(withHomeAuthCount(opts, homeAuthCount), guarded)
+	}
 }

@@ -139,3 +139,76 @@ func TestCodexCreditGuardRefusesSpeedTierWhenOnlyCreditsRemain(t *testing.T) {
 		t.Fatalf("normal pick error = %v, want a plain no-auth error", err)
 	}
 }
+
+func codexGuardHomePayload(id string) []byte {
+	return []byte(fmt.Sprintf(`{"auth_index":%q,"auth":{"id":%q,"provider":"codex"}}`, id, id))
+}
+
+func TestCodexCreditGuardRedispatchesHomeAwayFromCreditAccount(t *testing.T) {
+	enableCodexCreditGuard(t)
+	dispatcher := &fixtureHomeDispatcher{payloads: [][]byte{codexGuardHomePayload("credits"), codexGuardHomePayload("plan-only")}}
+	manager := newHomeSelectionTestManager(t, dispatcher)
+	manager.executors["codex"] = schedulerTestExecutor{provider: "codex"}
+	for _, auth := range []*Auth{
+		codexGuardAuth("credits", "credits@example.com", time.Minute, codexGuardSignals(true, 100)),
+		codexGuardAuth("plan-only", "plan@example.com", time.Minute, codexGuardSignals(false, 40)),
+	} {
+		if _, err := manager.Register(context.Background(), auth); err != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, err)
+		}
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	selection, err := manager.pickHomeDispatchSelection(context.Background(), "gpt", opts)
+	if err != nil {
+		t.Fatalf("pick error = %v", err)
+	}
+	defer selection.End("test")
+	if got := selection.CloneAuth().ID; got != "plan-only" {
+		t.Fatalf("Home speed-tier pick = %s, want plan-only", got)
+	}
+	if dispatcher.calls != 2 {
+		t.Fatalf("Home dispatches = %d, want 2", dispatcher.calls)
+	}
+}
+
+func TestCodexCreditGuardRefusesHomeSpeedTierWhenOnlyCreditsRemain(t *testing.T) {
+	enableCodexCreditGuard(t)
+	dispatcher := &fixtureHomeDispatcher{payloads: [][]byte{codexGuardHomePayload("credits"), codexGuardHomePayload("credits")}}
+	manager := newHomeSelectionTestManager(t, dispatcher)
+	manager.executors["codex"] = schedulerTestExecutor{provider: "codex"}
+	if _, err := manager.Register(context.Background(), codexGuardAuth("credits", "c@example.com", time.Minute, codexGuardSignals(true, 100))); err != nil {
+		t.Fatalf("Register error = %v", err)
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	_, err := manager.pickHomeDispatchSelection(context.Background(), "gpt", opts)
+	var guardErr *codexCreditGuardError
+	if !errors.As(err, &guardErr) {
+		t.Fatalf("pick error = %v, want codexCreditGuardError", err)
+	}
+}
+
+func TestCodexCreditGuardRefusalSurvivesEarlierAttempts(t *testing.T) {
+	enableCodexCreditGuard(t)
+	model := "gpt-guard-retry"
+	registerSchedulerModels(t, "codex", model, "tried-plan", "credits-only")
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	for _, auth := range []*Auth{
+		codexGuardAuth("tried-plan", "plan@example.com", time.Minute, codexGuardSignals(false, 40)),
+		codexGuardAuth("credits-only", "c@example.com", time.Minute, codexGuardSignals(true, 100)),
+	} {
+		if _, err := manager.Register(context.Background(), auth); err != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, err)
+		}
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	tried := map[string]struct{}{"tried-plan": {}}
+	_, _, _, err := manager.pickNextMixedWithLazyDiscovery(context.Background(), []string{"codex"}, model, opts, tried)
+	var guardErr *codexCreditGuardError
+	if !errors.As(err, &guardErr) {
+		t.Fatalf("pick after a failed attempt = %v, want codexCreditGuardError", err)
+	}
+	if shouldReturnLastErrorOnPickFailure(false, errors.New("upstream 500"), err) {
+		t.Fatal("an earlier upstream error would replace the guard refusal")
+	}
+}
