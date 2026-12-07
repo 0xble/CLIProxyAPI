@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -58,8 +59,28 @@ func isCodexSpeedTier(tier string) bool {
 	}
 }
 
+// codexSpeedTierRequested reports whether the inbound request asks for a speed
+// tier in any form a translator turns into an upstream Codex service_tier: the
+// top-level service_tier, Claude Messages speed=fast, and the Interactions
+// generation config. Payload overrides and request-normalizer plugins can still
+// add a tier after selection; CodexCreditGuardCheckSend covers those.
 func codexSpeedTierRequested(opts cliproxyexecutor.Options) bool {
-	return isCodexSpeedTier(serviceTierFromOptions(opts))
+	if isCodexSpeedTier(serviceTierFromOptions(opts)) {
+		return true
+	}
+	if len(opts.OriginalRequest) == 0 {
+		return false
+	}
+	root := ojson.GetBytesNoCopy(opts.OriginalRequest, "@this")
+	if speed := root.Get("speed"); speed.Type == ojson.String && strings.EqualFold(strings.TrimSpace(speed.String()), "fast") {
+		return true
+	}
+	for _, path := range []string{"serviceTier", "generation_config.service_tier", "generation_config.serviceTier", "generationConfig.service_tier", "generationConfig.serviceTier"} {
+		if tier := root.Get(path); tier.Type == ojson.String && isCodexSpeedTier(tier.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 // codexCreditState summarizes the last passive quota reading of a Codex account.
@@ -113,28 +134,35 @@ func codexCreditGuardBlocks(auth *Auth, speedTier bool, now time.Time) bool {
 	}
 	state := readCodexCreditState(auth, now)
 	if speedTier {
-		if !state.observed || !state.creditKnown {
+		// A stale reading may hide credits granted or a plan run out since, so a
+		// speed tier needs a recent reading with a credit status on every account.
+		if !state.observed || !state.creditKnown || state.age > codexSpeedTierReadingMaxAge {
 			return true
 		}
 		if !state.hasCredits {
 			return false
 		}
-		return state.exhausted || state.usedMax >= codexSpeedTierHeadroomPercent || state.age > codexSpeedTierReadingMaxAge
+		return state.exhausted || state.usedMax >= codexSpeedTierHeadroomPercent
 	}
 	// An account with no reading yet stays eligible: its first response records one.
-	// Past the plan limit, an unknown credit status counts as holding credits.
-	if !state.observed || !state.exhausted || (state.creditKnown && !state.hasCredits) {
+	if !state.observed || (state.creditKnown && !state.hasCredits) {
 		return false
 	}
 	_, email := auth.AccountInfo()
-	_, allowed := policy.allowCreditDraw[strings.ToLower(email)]
-	return !allowed
+	if _, allowed := policy.allowCreditDraw[strings.ToLower(email)]; allowed {
+		return false
+	}
+	// Past the plan limit, an unknown credit status counts as holding credits. A
+	// stale reading on an account that may hold credits cannot show the plan has
+	// headroom left, so it counts as past the limit.
+	return state.exhausted || state.age > codexSpeedTierReadingMaxAge
 }
 
 // codexCreditGuardError is the typed pre-send stop for a speed-tier request
 // with no account able to serve it from plan allowance. It is terminal for the
-// request: the client retries at normal speed.
-type codexCreditGuardError struct{}
+// request: the client retries at normal speed. atSend marks the executor-time
+// refusal, which is request-scoped so the chosen account is not cooled.
+type codexCreditGuardError struct{ atSend bool }
 
 func (e *codexCreditGuardError) Error() string {
 	return "speed tier refused before send: every eligible Codex account would bill usage credits"
@@ -144,6 +172,27 @@ func (e *codexCreditGuardError) IsRequestStop() bool              { return true 
 func (e *codexCreditGuardError) PreSendDefer() bool               { return false }
 func (e *codexCreditGuardError) StatusCode() int                  { return http.StatusTooManyRequests }
 func (e *codexCreditGuardError) SafeResponseHeaders() http.Header { return nil }
+func (e *codexCreditGuardError) IsRequestScoped() bool            { return e.atSend }
+
+// CodexCreditGuardCheckSend is the executor's last check on the final upstream
+// body. Payload overrides and request-normalizer plugins can set a speed tier
+// after selection judged the request normal-speed, so the selected account is
+// judged again as a speed-tier request and the send refused if the guard
+// blocks it. Requests selection already treated as speed-tier pass: selection
+// judged them with the locally recorded reading, which a Home-selected copy
+// may lack.
+func CodexCreditGuardCheckSend(auth *Auth, opts cliproxyexecutor.Options, body []byte) error {
+	if codexCreditGuard.Load() == nil || !isCodexPlanAuth(auth) || codexSpeedTierRequested(opts) {
+		return nil
+	}
+	tier := ojson.GetBytesNoCopy(body, "service_tier")
+	if tier.Type != ojson.String || !isCodexSpeedTier(tier.String()) || !codexCreditGuardBlocks(auth, true, time.Now()) {
+		return nil
+	}
+	_, email := auth.AccountInfo()
+	log.WithFields(log.Fields{"auth": auth.ID, "account": email, "service_tier": tier.String()}).Warn("codex credit guard: speed tier added after selection refused before send")
+	return &codexCreditGuardError{atSend: true}
+}
 
 // codexCreditGuardPickError replaces a failed pick for a speed-tier request
 // with the typed refusal when the guard is what left the request without an

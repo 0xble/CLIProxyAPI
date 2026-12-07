@@ -135,6 +135,9 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
+	if errGuard := cliproxyauth.CodexCreditGuardCheckSend(auth, opts, upstreamBody); errGuard != nil {
+		return nil, errGuard
+	}
 	if errFinal := sessionInstructions.CheckFinal(upstreamBody); errFinal != nil {
 		return nil, errFinal
 	}

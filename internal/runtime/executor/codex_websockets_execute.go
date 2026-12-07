@@ -157,6 +157,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errFinal := sessionInstructions.CheckFinal(body); errFinal != nil {
 		return resp, errFinal
 	}
+	if errGuard := cliproxyauth.CodexCreditGuardCheckSend(auth, opts, body); errGuard != nil {
+		return resp, errGuard
+	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
 	if upstreamModel != "" && upstreamModel != baseModel {
 		reporter.SetUpstreamModel(upstreamModel)

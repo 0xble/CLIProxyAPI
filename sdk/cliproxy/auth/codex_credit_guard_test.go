@@ -51,6 +51,10 @@ func TestCodexCreditGuardBlocks(t *testing.T) {
 		{"speed with credits near plan limit", codexGuardAuth("a", "x@example.com", fresh, codexGuardSignals(true, 95)), true, true},
 		{"speed with credits past plan limit", codexGuardAuth("a", "allowed@example.com", fresh, codexGuardSignals(true, 100)), true, true},
 		{"speed with credits and stale reading", codexGuardAuth("a", "x@example.com", 2*time.Hour, codexGuardSignals(true, 10)), true, true},
+		{"speed with stale no-credit reading", codexGuardAuth("a", "x@example.com", 2*time.Hour, codexGuardSignals(false, 10)), true, true},
+		{"normal with stale credit reading, not allowlisted", codexGuardAuth("a", "x@example.com", 2*time.Hour, codexGuardSignals(true, 10)), false, true},
+		{"normal with stale credit reading, allowlisted", codexGuardAuth("a", "allowed@example.com", 2*time.Hour, codexGuardSignals(true, 10)), false, false},
+		{"normal with stale no-credit reading", codexGuardAuth("a", "x@example.com", 2*time.Hour, codexGuardSignals(false, 100)), false, false},
 		{"speed with no reading", codexGuardAuth("a", "x@example.com", 0, nil), true, true},
 		{"speed limit reached flag", codexGuardAuth("a", "x@example.com", fresh, map[string]string{"X-Codex-Credits-Has-Credits": "true", "X-Codex-Limit-Reached": "true"}), true, true},
 		{"normal on account past limit, not allowlisted", codexGuardAuth("a", "x@example.com", fresh, codexGuardSignals(true, 100)), false, true},
@@ -253,5 +257,117 @@ func TestCodexCreditGuardIgnoresGuardedAccountsOutsideTheRequest(t *testing.T) {
 	err := manager.codexCreditGuardPickError(context.Background(), []string{"codex"}, "gpt-guard-requested", opts, map[string]struct{}{}, noAuth)
 	if err != error(noAuth) {
 		t.Fatalf("pick error for an unrelated model = %v, want the original error", err)
+	}
+}
+
+func TestCodexSpeedTierRequestedReadsTranslatedTierFields(t *testing.T) {
+	cases := map[string]bool{
+		`{"speed":"fast"}`:     true,
+		`{"speed":"standard"}`: false,
+		`{"generation_config":{"service_tier":"priority"}}`: true,
+		`{"generationConfig":{"serviceTier":"ultrafast"}}`:  true,
+		`{"generation_config":{"service_tier":"auto"}}`:     false,
+		`{"serviceTier":"priority"}`:                        true,
+		`{"model":"gpt"}`:                                   false,
+	}
+	for body, want := range cases {
+		opts := cliproxyexecutor.Options{OriginalRequest: []byte(body), Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "auto"}}
+		if got := codexSpeedTierRequested(opts); got != want {
+			t.Errorf("codexSpeedTierRequested(%s) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+func TestCodexCreditGuardRoutesClaudeFastAwayFromCreditAccount(t *testing.T) {
+	enableCodexCreditGuard(t)
+	model := "gpt-guard-claude-fast"
+	registerSchedulerModels(t, "codex", model, "credits")
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	if _, err := manager.Register(context.Background(), codexGuardAuth("credits", "c@example.com", time.Minute, codexGuardSignals(true, 100))); err != nil {
+		t.Fatalf("Register error = %v", err)
+	}
+	opts := cliproxyexecutor.Options{
+		OriginalRequest: []byte(`{"model":"gpt","speed":"fast","messages":[]}`),
+		Metadata:        map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "auto"},
+	}
+	_, _, _, err := manager.pickNextMixedWithLazyDiscovery(context.Background(), []string{"codex"}, model, opts, map[string]struct{}{})
+	var guardErr *codexCreditGuardError
+	if !errors.As(err, &guardErr) {
+		t.Fatalf("Claude speed=fast pick = %v, want codexCreditGuardError", err)
+	}
+}
+
+func TestCodexCreditGuardKeepsFailoverErrorWhileOtherProviderCandidateRemains(t *testing.T) {
+	enableCodexCreditGuard(t)
+	model := "gpt-guard-mixed"
+	registerSchedulerModels(t, "codex", model, "credits-only")
+	registerSchedulerModels(t, "openai-compatibility", model, "other-provider")
+	manager := NewManager(nil, &RoundRobinSelector{}, nil)
+	manager.executors["codex"] = schedulerTestExecutor{}
+	for _, auth := range []*Auth{
+		{ID: "other-provider", Provider: "openai-compatibility"},
+		codexGuardAuth("credits-only", "c@example.com", time.Minute, codexGuardSignals(true, 100)),
+	} {
+		if _, err := manager.Register(context.Background(), auth); err != nil {
+			t.Fatalf("Register(%s) error = %v", auth.ID, err)
+		}
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	upstream := errors.New("upstream 500")
+	err := manager.codexCreditGuardPickError(context.Background(), []string{"codex", "openai-compatibility"}, model, opts, map[string]struct{}{"other-provider": {}}, upstream)
+	if err != upstream {
+		t.Fatalf("pick error with another provider's candidate = %v, want the original error", err)
+	}
+}
+
+func TestCodexCreditGuardHomeAllowsAllowlistedNormalCreditDraw(t *testing.T) {
+	enableCodexCreditGuard(t, "credits@example.com")
+	dispatcher := &fixtureHomeDispatcher{payloads: [][]byte{codexGuardHomePayload("credits")}}
+	manager := newHomeSelectionTestManager(t, dispatcher)
+	manager.executors["codex"] = schedulerTestExecutor{provider: "codex"}
+	if _, err := manager.Register(context.Background(), codexGuardAuth("credits", "credits@example.com", time.Minute, codexGuardSignals(true, 100))); err != nil {
+		t.Fatalf("Register error = %v", err)
+	}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "auto"}}
+	selection, err := manager.pickHomeDispatchSelection(context.Background(), "gpt", opts)
+	if err != nil {
+		t.Fatalf("allowlisted normal pick error = %v", err)
+	}
+	defer selection.End("test")
+	if got := selection.CloneAuth().ID; got != "credits" || dispatcher.calls != 1 {
+		t.Fatalf("Home pick = %s after %d dispatches, want credits after 1", got, dispatcher.calls)
+	}
+}
+
+func TestCodexCreditGuardHomeRefusesSpeedTierWithoutLocalReading(t *testing.T) {
+	enableCodexCreditGuard(t)
+	dispatcher := &fixtureHomeDispatcher{payloads: [][]byte{codexGuardHomePayload("remote-only"), codexGuardHomePayload("remote-only")}}
+	manager := newHomeSelectionTestManager(t, dispatcher)
+	manager.executors["codex"] = schedulerTestExecutor{provider: "codex"}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "priority"}}
+	_, err := manager.pickHomeDispatchSelection(context.Background(), "gpt", opts)
+	var guardErr *codexCreditGuardError
+	if !errors.As(err, &guardErr) {
+		t.Fatalf("Home speed pick without a local reading = %v, want codexCreditGuardError", err)
+	}
+}
+
+func TestCodexCreditGuardCheckSend(t *testing.T) {
+	enableCodexCreditGuard(t)
+	credits := codexGuardAuth("credits", "c@example.com", time.Minute, codexGuardSignals(true, 100))
+	planOnly := codexGuardAuth("plan", "p@example.com", time.Minute, codexGuardSignals(false, 40))
+	normal := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ServiceTierMetadataKey: "auto"}}
+	fastBody := []byte(`{"service_tier":"priority"}`)
+	err := CodexCreditGuardCheckSend(credits, normal, fastBody)
+	var guardErr *codexCreditGuardError
+	if !errors.As(err, &guardErr) || !isRequestStopError(err) || !isRequestScopedError(err) {
+		t.Fatalf("late speed tier on a credit account = %v, want a request-scoped guard stop", err)
+	}
+	if err := CodexCreditGuardCheckSend(planOnly, normal, fastBody); err != nil {
+		t.Fatalf("late speed tier on a plan-only account = %v, want nil", err)
+	}
+	if err := CodexCreditGuardCheckSend(credits, normal, []byte(`{"service_tier":"auto"}`)); err != nil {
+		t.Fatalf("normal body = %v, want nil", err)
 	}
 }
