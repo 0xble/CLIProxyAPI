@@ -207,6 +207,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
+	if errGuard := cliproxyauth.CodexCreditGuardCheckSend(auth, opts, upstreamBody); errGuard != nil {
+		return resp, errGuard
+	}
 	if errFinal := sessionInstructions.CheckFinal(upstreamBody); errFinal != nil {
 		return resp, errFinal
 	}
@@ -498,6 +501,9 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	httpReq, upstreamBody, err := e.cacheHelperDoc(ctx, from, url, req, doc, auth, opts.Headers)
 	if err != nil {
 		return resp, err
+	}
+	if errGuard := cliproxyauth.CodexCreditGuardCheckSend(auth, opts, upstreamBody); errGuard != nil {
+		return resp, errGuard
 	}
 	body = upstreamBody
 	reporter.SetTranslatedReasoningEffort(upstreamBody, to.String())

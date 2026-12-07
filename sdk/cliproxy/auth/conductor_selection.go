@@ -116,6 +116,9 @@ type authSelectionEligibility struct {
 	// includedOnly comes from an included-only client key: paid upstream API-key
 	// credentials are never eligible, so no fallback ladder can reach them.
 	includedOnly bool
+	// speedTier marks a request asking for a faster service tier, which
+	// codex.credit-guard keeps off accounts that would bill usage credits.
+	speedTier bool
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -135,7 +138,7 @@ func credentialPolicyFromContext(ctx context.Context) string {
 }
 
 func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecutor.Options) authSelectionEligibility {
-	eligibility := authSelectionEligibility{decisions: opts.SourceFormat == translator.FormatOpenAIDecisions, disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata)}
+	eligibility := authSelectionEligibility{decisions: opts.SourceFormat == translator.FormatOpenAIDecisions, disallowFreeAuth: disallowFreeAuthFromMetadata(opts.Metadata), speedTier: codexSpeedTierRequested(opts)}
 	if ctx != nil {
 		eligibility.requiredKind, _ = ctx.Value(requiredAuthKindContextKey{}).(string)
 		eligibility.credentialPolicy, _ = ctx.Value(credentialPolicyContextKey{}).(string)
@@ -147,6 +150,11 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 }
 
 func (e authSelectionEligibility) allows(auth *Auth, model string) bool {
+	return e.allowsBeforeCreditGuard(auth, model) && !codexCreditGuardBlocks(auth, e.speedTier, time.Now())
+}
+
+// allowsBeforeCreditGuard applies every eligibility rule except codex.credit-guard.
+func (e authSelectionEligibility) allowsBeforeCreditGuard(auth *Auth, model string) bool {
 	if auth == nil {
 		return false
 	}

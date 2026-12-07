@@ -1028,6 +1028,9 @@ func (e *CodexWebsocketsExecutor) prepareCodexWebsocketStream(ctx context.Contex
 	if errFinal := sessionInstructions.CheckFinal(body); errFinal != nil {
 		return nil, errFinal
 	}
+	if errGuard := cliproxyauth.CodexCreditGuardCheckSend(auth, opts, body); errGuard != nil {
+		return nil, errGuard
+	}
 	upstreamModel := strings.TrimSpace(doc.Get("model").String())
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, upstreamModel, body, opts.Headers)

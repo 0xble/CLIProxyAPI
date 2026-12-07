@@ -1340,6 +1340,11 @@ oauth:
 
     # Codex provider behavior.
     codex:
+      # Prevent Codex OAuth speed-tier requests from spilling into purchased usage credits.
+      # Normal-speed requests may draw credits only for listed, verified accounts.
+      credit-guard:
+        enabled: false
+        allow-credit-draw: []
       # Terminate and relay Codex Live WebRTC audio and DataChannel traffic in this process.
       # This requires inbound UDP reachability. Keep disabled to preserve direct media behavior.
       # On Solaris and illumos, leave this disabled: in-process media relay is unsupported.

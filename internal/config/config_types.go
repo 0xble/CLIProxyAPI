@@ -383,6 +383,19 @@ func (c ResponseCompressionConfig) EffectiveMinBytes() int {
 	return c.MinBytes
 }
 
+// CodexCreditGuardConfig gates Codex OAuth accounts whose plan allowance is spent and
+// whose requests would therefore be billed against purchased usage credits.
+//
+// With Enabled set, a request that asks for a speed tier (any service_tier other than
+// auto/default/standard/flex) never reaches an account that holds credits unless its last
+// reading shows plan allowance left, and a normal-speed request reaches an account
+// already past its plan allowance only when that account is listed in AllowCreditDraw.
+type CodexCreditGuardConfig struct {
+	Enabled bool `yaml:"enabled" json:"enabled"`
+	// AllowCreditDraw lists account emails whose normal-speed requests may draw credits.
+	AllowCreditDraw []string `yaml:"allow-credit-draw,omitempty" json:"allow-credit-draw,omitempty"`
+}
+
 // CodexConfig configures provider-wide Codex request behavior.
 type CodexConfig struct {
 	// WebsocketCompression controls upstream and downstream permessage-deflate; unset means enabled.
@@ -428,6 +441,8 @@ type CodexConfig struct {
 	ModelLevelCooling bool `yaml:"model-level-cooling" json:"model-level-cooling"`
 	// LiveMediaRelay terminates and relays Codex Live WebRTC media in this process.
 	LiveMediaRelay CodexLiveMediaRelayConfig `yaml:"live-media-relay" json:"live-media-relay"`
+	// CreditGuard keeps ChatGPT-plan Codex accounts from drawing purchased usage credits.
+	CreditGuard CodexCreditGuardConfig `yaml:"credit-guard" json:"credit-guard"`
 	// ResponseSteering enables full-duplex Codex WebSockets, bound to one
 	// upstream model/account/socket for their entire lifetime. Default is false.
 	ResponseSteering bool `yaml:"response-steering" json:"response-steering"`

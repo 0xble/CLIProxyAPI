@@ -1645,6 +1645,9 @@ func (m *Manager) pickNextMixedWithLazyDiscovery(ctx context.Context, providers 
 		}
 	}
 	auth, executor, provider, errPick := m.pickWithTraffic(ctx, providers, routeModel, pickOpts, tried)
+	if errPick != nil {
+		errPick = m.codexCreditGuardPickError(ctx, providers, routeModel, pickOpts, tried, errPick)
+	}
 	if errPick == nil || isSchedulerRejectError(errPick) || isRequestStopError(errPick) || ctx == nil || ctx.Err() != nil || !slices.Contains(providers, "antigravity") {
 		return auth, executor, provider, errPick
 	}
