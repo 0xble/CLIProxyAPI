@@ -295,6 +295,25 @@ type trafficDecision struct {
 	reasons []string
 }
 
+// trafficReasons renders deferral reasons as one comma-joined value so the
+// whitespace-delimited file log stays parseable.
+func trafficReasons(reasons []string) string {
+	return strings.Join(reasons, ",")
+}
+
+// appendUniqueTrafficReason adds reasons that are not already present,
+// preserving first-seen order. One deferred request sees every soft-tier
+// account, so the same reason can arrive once per account; counting the
+// raw list would overcount by the number of accounts.
+func appendUniqueTrafficReason(dst, src []string) []string {
+	for _, r := range src {
+		if !slices.Contains(dst, r) {
+			dst = append(dst, r)
+		}
+	}
+	return dst
+}
+
 func (d *trafficDecision) delay(reason string, until time.Time) {
 	d.reasons = append(d.reasons, reason)
 	if until.After(d.until) {
@@ -398,9 +417,10 @@ func (m *Manager) trafficDecision(a *Auth, p trafficPolicy, session string, pinn
 }
 
 type trafficDeferred struct {
-	until time.Time
-	now   time.Time
-	bound bool
+	until   time.Time
+	now     time.Time
+	bound   bool
+	reasons []string
 }
 
 func (e *trafficDeferred) Error() string {
@@ -484,7 +504,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 		if p, ok := trafficPolicyFor(a); ok {
 			d := m.trafficDecision(a, p, session, a.ID == bound, background, now, day, dawn, night, rest)
 			if len(d.reasons) > 0 {
-				log.WithFields(log.Fields{"provider": a.Provider, "reasons": d.reasons, "eligible_at": d.until, "background": background}).Debug("account traffic preference deferred a candidate")
+				logEntryWithRequestID(ctx).WithFields(log.Fields{"provider": a.Provider, "reasons": trafficReasons(d.reasons), "eligible_at": d.until.Format(time.RFC3339), "background": background}).Debug("account traffic preference deferred a candidate")
 			}
 			return d
 		}
@@ -492,7 +512,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 	}
 	waited := background && options.request.waited >= trafficWait
 	proceedPastPreference := func(reasons []string, isBound bool, fallback []*Auth) ([]*Auth, error) {
-		log.WithFields(log.Fields{"reasons": reasons, "bound": isBound, "waited": options.request.waited}).Info("background request proceeding past account traffic preference")
+		logEntryWithRequestID(ctx).WithFields(log.Fields{"reasons": trafficReasons(reasons), "bound": isBound, "waited": options.request.waited}).Info("background request proceeding past account traffic preference")
 		return fallback, nil
 	}
 	// A soft-deferred binding is still hard-available. Do not hand another
@@ -503,7 +523,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 			if waited {
 				return proceedPastPreference(d.reasons, true, []*Auth{lowerBound})
 			}
-			return nil, &trafficDeferred{until: d.until, now: now, bound: true}
+			return nil, &trafficDeferred{until: d.until, now: now, bound: true, reasons: d.reasons}
 		}
 	}
 	var eligible []*Auth
@@ -512,12 +532,12 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 	for _, a := range softTier {
 		d := decision(a)
 		if len(d.reasons) > 0 {
-			deferredReasons = append(deferredReasons, d.reasons...)
+			deferredReasons = appendUniqueTrafficReason(deferredReasons, d.reasons)
 			if a.ID == bound {
 				if waited {
 					return proceedPastPreference(d.reasons, true, []*Auth{a})
 				}
-				return nil, &trafficDeferred{until: d.until, now: now, bound: true}
+				return nil, &trafficDeferred{until: d.until, now: now, bound: true, reasons: d.reasons}
 			}
 			if next.IsZero() || d.until.Before(next) {
 				next = d.until
@@ -534,7 +554,7 @@ func (m *Manager) shapeTraffic(ctx context.Context, options *trafficPick, candid
 			if waited {
 				return proceedPastPreference(deferredReasons, false, softTier)
 			}
-			return nil, &trafficDeferred{until: next, now: now}
+			return nil, &trafficDeferred{until: next, now: now, reasons: deferredReasons}
 		}
 		log.WithField("candidate_count", len(softTier)).Debug("interactive request overriding account traffic preference")
 		eligible = softTier
@@ -680,6 +700,11 @@ func (m *Manager) pickWithTraffic(ctx context.Context, providers []string, model
 		}
 		// A retry-owner key holds a durable retry, so it gets the typed defer now
 		// instead of an in-request wait. Every other key keeps the bounded wait.
+		if request.waited == 0 {
+			// Once per request, at Info: the data that calibrates each soft limit.
+			// Retry owners never wait, so this is still their only deferral line.
+			logEntryWithRequestID(ctx).WithFields(log.Fields{"reasons": trafficReasons(deferred.reasons), "bound": deferred.bound, "eligible_at": deferred.until.Format(time.RFC3339)}).Info("background request deferred by account traffic preference")
+		}
 		if request.lane.retryOwner {
 			return nil, nil, "", deferred
 		}
@@ -688,7 +713,7 @@ func (m *Manager) pickWithTraffic(ctx context.Context, providers []string, model
 			if request.waited >= trafficWait {
 				// shapeTraffic proceeds once the wait is spent, so this is unreachable
 				// in practice. It stays as a loop guard.
-				log.WithField("eligible_at", deferred.until).Debug("background request deferred after account traffic wait")
+				logEntryWithRequestID(ctx).WithField("eligible_at", deferred.until.Format(time.RFC3339)).Debug("background request deferred after account traffic wait")
 				return nil, nil, "", deferred
 			}
 			// An eligibility time already in the past must not turn into a 503:

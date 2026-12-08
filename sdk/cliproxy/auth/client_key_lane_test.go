@@ -10,6 +10,7 @@ import (
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
+	log "github.com/sirupsen/logrus"
 )
 
 const (
@@ -103,7 +104,18 @@ func TestQuotaLaneTypedDeferOnlyForRetryOwnerKey(t *testing.T) {
 		t.Fatalf("seed pick = %v, %v", got, err)
 	}
 
+	hook := setupTestLoggerHook(t)
+	log.SetLevel(log.InfoLevel)
 	got, err := lanePick(t, m, laneOwnerKey, "background", nil)
+	var deferLines []*log.Entry
+	for _, entry := range hook.AllEntries() {
+		if entry.Message == "background request deferred by account traffic preference" {
+			deferLines = append(deferLines, entry)
+		}
+	}
+	if len(deferLines) != 1 || deferLines[0].Data["reasons"] == "" {
+		t.Fatalf("retry-owner deferral Info lines = %d (%v); want exactly 1 with reasons", len(deferLines), deferLines)
+	}
 	var deferred *trafficDeferred
 	if !errors.As(err, &deferred) || got != nil {
 		t.Fatalf("retry-owner background pick over the soft cap = %v, %v; want typed traffic defer", got, err)
