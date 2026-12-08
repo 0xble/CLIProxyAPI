@@ -89,7 +89,9 @@ func (p *quotaPoolUsagePlugin) HandleUsage(ctx context.Context, record coreusage
 	if p == nil || p.manager == nil {
 		return
 	}
-	if err := p.manager.countQuotaPoolUsage(ctx, record, time.Now()); err != nil {
+	// The dispatch context belongs to a request that has usually returned by
+	// now, and the store refuses a cancelled context, so detach from it.
+	if err := p.manager.countQuotaPoolUsage(context.WithoutCancel(ctx), record, time.Now()); err != nil {
 		log.WithFields(log.Fields{"auth": record.AuthID, "provider": record.Provider, "error": err.Error()}).Warn("quota-routing: counted response not stored")
 	}
 }

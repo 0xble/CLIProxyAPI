@@ -73,10 +73,10 @@ func (w QuotaPoolWindowConfig) Bounds(now time.Time) (start, end time.Time, ok b
 		start = now.Add(-remainder)
 		return start, start.Add(span), true
 	}
+	anchor = anchor.UTC()
 	if w.Kind != QuotaPoolWindowMonthly || anchor.Day() > 28 {
 		return time.Time{}, time.Time{}, false
 	}
-	anchor = anchor.UTC()
 	start = time.Date(now.Year(), now.Month(), anchor.Day(), anchor.Hour(), anchor.Minute(), anchor.Second(), anchor.Nanosecond(), time.UTC)
 	if now.Before(start) {
 		start = start.AddDate(0, -1, 0)
@@ -160,7 +160,7 @@ func (cfg *Config) ValidateQuotaPools() error {
 			if errParse != nil {
 				return fmt.Errorf("%s.reset_rule must be an RFC3339 time", path)
 			}
-			if window.Kind == QuotaPoolWindowMonthly && anchor.Day() > 28 {
+			if window.Kind == QuotaPoolWindowMonthly && anchor.UTC().Day() > 28 {
 				return fmt.Errorf("%s.reset_rule: a monthly anchor uses days 1 to 28", path)
 			}
 			if kinds[window.Kind] {

@@ -75,3 +75,16 @@ func TestQuotaPoolWindowBounds(t *testing.T) {
 		t.Fatalf("monthly bounds = %v, %v, %t", start, end, ok)
 	}
 }
+
+func TestQuotaPoolMonthlyAnchorUsesUTCDay(t *testing.T) {
+	// 2026-01-28T23:00-05:00 is 2026-01-29T04:00Z, so the monthly anchor day is 29.
+	window := QuotaPoolWindowConfig{Kind: QuotaPoolWindowMonthly, Limit: 10, Unit: QuotaPoolUnitRequests, ResetRule: "2026-01-28T23:00:00-05:00"}
+	if _, _, ok := window.Bounds(time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)); ok {
+		t.Fatal("anchor on UTC day 29 must not produce bounds")
+	}
+	window.ResetRule = "2026-01-29T00:00:00+05:00"
+	start, _, ok := window.Bounds(time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC))
+	if !ok || start.Day() != 28 {
+		t.Fatalf("anchor on UTC day 28 start = %v ok = %v", start, ok)
+	}
+}
