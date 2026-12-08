@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	log "github.com/sirupsen/logrus"
-	logtest "github.com/sirupsen/logrus/hooks/test"
 
 	executor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -481,30 +481,44 @@ func TestTrafficShapingLogsDeferralReasonsOncePerRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	registerSchedulerModels(t, "claude", model, a.ID)
+	// "old" goes idle 10s in, so the first deferral waits only 10s and the
+	// request defers a second time on "other" before the wait budget is spent.
+	m.trafficAccountFor(a.ID).sessions["old"] = clock.now.Add(-trafficIdle + 10*time.Second)
 	m.trafficAccountFor(a.ID).sessions["other"] = clock.now
-	hook := logtest.NewGlobal()
-	defer hook.Reset()
-	oldLevel := log.GetLevel()
-	log.SetLevel(log.InfoLevel)
-	defer log.SetLevel(oldLevel)
+	hook := setupTestLoggerHook(t)
+	log.SetLevel(log.DebugLevel)
 
 	bg, bgOpts := m.consumeTrafficClass(ctx, executor.Options{Headers: http.Header{"X-Session-Id": {"new"}, requestClassHeader: {"background"}}}, false)
 	if _, _, _, err := m.pickWithTraffic(bg, []string{"claude"}, model, bgOpts, nil); err != nil {
 		t.Fatalf("background pick must proceed after the wait: %v", err)
 	}
 	var deferred, proceeded []*log.Entry
+	candidateDeferrals := 0
 	for _, entry := range hook.AllEntries() {
 		switch entry.Message {
 		case "background request deferred by account traffic preference":
 			deferred = append(deferred, entry)
 		case "background request proceeding past account traffic preference":
 			proceeded = append(proceeded, entry)
+		case "account traffic preference deferred a candidate":
+			candidateDeferrals++
 		}
+	}
+	if candidateDeferrals < 2 || clock.waited != trafficWait {
+		t.Fatalf("fixture must defer twice in one request: %d candidate deferrals, waited %v", candidateDeferrals, clock.waited)
 	}
 	if len(deferred) != 1 || len(proceeded) != 1 {
 		t.Fatalf("want 1 deferral and 1 proceed line, got %d and %d", len(deferred), len(proceeded))
 	}
-	if reasons, _ := deferred[0].Data["reasons"].([]string); len(reasons) == 0 || reasons[0] != "session_cap" {
+	if reasons, _ := deferred[0].Data["reasons"].(string); !strings.HasPrefix(reasons, "session_cap") {
 		t.Fatalf("deferral reasons = %v, want session_cap first", deferred[0].Data["reasons"])
+	}
+}
+
+func TestTrafficShapingDedupesDeferralReasonsAcrossAccounts(t *testing.T) {
+	got := appendUniqueTrafficReason(nil, []string{"session_cap"})
+	got = appendUniqueTrafficReason(got, []string{"session_cap", "hourly_cap"})
+	if trafficReasons(got) != "session_cap,hourly_cap" {
+		t.Fatalf("reasons = %q, want session_cap,hourly_cap", trafficReasons(got))
 	}
 }

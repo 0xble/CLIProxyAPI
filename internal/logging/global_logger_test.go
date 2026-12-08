@@ -307,7 +307,7 @@ func TestLogFormatterPrintsTrafficDeferralFields(t *testing.T) {
 	entry.Time = time.Date(2026, 12, 3, 11, 30, 0, 0, time.Local)
 	entry.Level = log.InfoLevel
 	entry.Message = "background request proceeding past account traffic preference"
-	entry.Data["reasons"] = []string{"session_cap", "hourly_cap"}
+	entry.Data["reasons"] = "session_cap,hourly_cap"
 	entry.Data["bound"] = false
 	entry.Data["waited"] = time.Minute
 	entry.Data["eligible_at"] = "2026-12-03T11:31:00-08:00"
@@ -317,7 +317,7 @@ func TestLogFormatterPrintsTrafficDeferralFields(t *testing.T) {
 		t.Fatalf("Format() error = %v", errFormat)
 	}
 	line := string(formatted)
-	for _, want := range []string{"reasons=[session_cap hourly_cap]", "bound=false", "waited=1m0s", "eligible_at=2026-12-03T11:31:00-08:00"} {
+	for _, want := range []string{"reasons=session_cap,hourly_cap", "bound=false", "waited=1m0s", "eligible_at=2026-12-03T11:31:00-08:00"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("formatted line %q missing %q", line, want)
 		}
