@@ -73,14 +73,20 @@ func scoreQuotaBind(provider string, q QuotaState, p quotaBindBudget, now time.T
 	return score, class == quotaClassPositive || class == quotaClassKnownZero
 }
 
-func classifyQuotaBind(provider string, q QuotaState, p quotaBindBudget, now time.Time) (quotaBindClass, quotaBindScore) {
+// quotaBindIneligible reports an unusable budget or a quota cooldown. Header
+// and counted readings share it.
+func quotaBindIneligible(q QuotaState, p quotaBindBudget, now time.Time) bool {
 	if p.maxAge <= 0 ||
 		!validQuotaPercentage(p.weeklyFloor) || !validQuotaPercentage(p.shortFloor) ||
 		!validQuotaPercentage(p.pendingWeeklyPct) || !validQuotaPercentage(p.pendingShortPct) ||
 		!finiteNonnegative(p.baselinePerHour) || !finiteNonnegative(p.allowance) || p.allowance == 0 {
-		return quotaClassIneligible, quotaBindScore{}
+		return true
 	}
-	if (q.Exceeded && q.NextRecoverAt.IsZero()) || q.NextRecoverAt.After(now) {
+	return (q.Exceeded && q.NextRecoverAt.IsZero()) || q.NextRecoverAt.After(now)
+}
+
+func classifyQuotaBind(provider string, q QuotaState, p quotaBindBudget, now time.Time) (quotaBindClass, quotaBindScore) {
+	if quotaBindIneligible(q, p, now) {
 		return quotaClassIneligible, quotaBindScore{}
 	}
 	provider = strings.ToLower(strings.TrimSpace(provider))
@@ -101,6 +107,12 @@ func classifyQuotaBind(provider string, q QuotaState, p quotaBindBudget, now tim
 		weekly.ResetAt.Sub(q.ObservedAt) > 7*24*time.Hour || short.ResetAt.Sub(q.ObservedAt) > 5*time.Hour {
 		return quotaClassStale, quotaBindScore{}
 	}
+	return classifyQuotaBindWindows(weekly, short, p, now)
+}
+
+// classifyQuotaBindWindows scores a pair of known windows. Header and counted
+// readings share it, so every provider ranks by the same spare-per-hour rule.
+func classifyQuotaBindWindows(weekly, short WeeklyQuotaReading, p quotaBindBudget, now time.Time) (quotaBindClass, quotaBindScore) {
 	weeklySurplusPct := 100 - weekly.UsedPercent - p.pendingWeeklyPct - p.weeklyFloor
 	shortRemaining := 100 - short.UsedPercent - p.pendingShortPct
 	score := quotaBindScore{

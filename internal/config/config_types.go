@@ -772,6 +772,8 @@ type RoutingConfig struct {
 // Nothing in it takes effect unless Enabled is true. Every duration and threshold has a
 // built-in default, so an empty block enables scoring with the documented budget.
 type QuotaRoutingConfig struct {
+	// Pools registers the provider windows exposed by quota routing.
+	Pools []QuotaPoolConfig `yaml:"pools,omitempty" json:"pools,omitempty"`
 	// Enabled turns on client-key lanes, Hermes execution identity and bind-time scoring.
 	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 

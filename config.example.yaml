@@ -279,6 +279,24 @@ routing:
     # retry-owner receives typed pre-send defers; give it only to a caller that owns
     # a durable retry and never to a key a child session can inherit.
     client-keys: []
+    # Providers that send no quota headers are counted locally against the plan's
+    # published limits, per account and window. Claude and Codex read headers and
+    # take no pool. Counts need server.kv-store, resume after a restart, and read
+    # as stale until the next counted response. unit is requests or tokens.
+    # pools:
+    #   - name: kimi-plan
+    #     provider: kimi
+    #     pace_boost: true
+    #     windows:
+    #       - kind: 5h          # 5h, weekly or monthly
+    #         limit: 300
+    #         unit: requests
+    #         reset_rule: "2026-01-01T00:00:00Z"   # RFC3339 anchor of the window grid
+    #       - kind: weekly
+    #         limit: 2000
+    #         unit: requests
+    #         reset_rule: "2026-01-01T00:00:00Z"
+    pools: []
 
   # Models that always use the "never" rebind policy regardless of session-affinity-rebind-on.
   # Unlisted models keep the global session-affinity-rebind-on policy. Matching ignores case
