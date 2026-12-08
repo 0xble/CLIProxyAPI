@@ -761,6 +761,12 @@ type RoutingConfig struct {
 	// QuotaRouting enables quota-aware binding for trusted Hermes routes. Disabled by default.
 	QuotaRouting QuotaRoutingConfig `yaml:"quota-routing,omitempty" json:"quota-routing,omitempty"`
 
+	// NightShift holds the day/night window table for account traffic shaping.
+	// While enabled, background traffic inside the night window is released
+	// from the short-window account limits; the weekly reserve still applies to
+	// it. Disabled by default, and a disabled block changes no behavior.
+	NightShift NightShift `yaml:"night-shift,omitempty" json:"night-shift,omitempty"`
+
 	// SessionAffinityRebindOnModels lists models that always use the "never" rebind policy
 	// regardless of SessionAffinityRebindOn. Unlisted models keep the global policy.
 	// Matching ignores case and thinking suffixes (e.g. "claude-fable-5-2(high)" matches
