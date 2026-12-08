@@ -457,7 +457,7 @@ func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.Raw
 			return &authFileFieldPatchError{message: "weight does not support nested fields"}
 		} else if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
-		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {
+		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, normalizeAuthFileFieldNumbers(value)); errSet != nil {
 			return &authFileFieldPatchError{message: errSet.Error()}
 		}
 		if root := rootAuthFileField(fieldPath); root != "" {
@@ -622,6 +622,34 @@ func setAuthFileMetadataValue(metadata map[string]any, path string, value any) e
 		current = next
 	}
 	return nil
+}
+
+// normalizeAuthFileFieldNumbers converts the json.Number leaves of a decoded
+// field value into the float64 form a credential file load produces, so a
+// patched number is indistinguishable from one read from disk. Credential
+// policy parsers type-switch on float64; a stored json.Number would fail them
+// until the next file reload.
+func normalizeAuthFileFieldNumbers(value any) any {
+	switch typed := value.(type) {
+	case json.Number:
+		if number, err := typed.Float64(); err == nil {
+			return number
+		}
+		return value
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = normalizeAuthFileFieldNumbers(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = normalizeAuthFileFieldNumbers(item)
+		}
+		return out
+	}
+	return value
 }
 
 func applyAuthFileHeadersPatch(auth *coreauth.Auth, value any) {

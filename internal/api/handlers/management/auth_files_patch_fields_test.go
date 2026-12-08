@@ -39,7 +39,87 @@ func TestSyncAuthFilePriorityAttributeTracksFileSource(t *testing.T) {
 	}
 }
 
+// A management patch is CPA's own config path for credential policy. Its
+// numbers must land in the same form a credential file load produces, so the
+// quota guard policy parses right away instead of only after a file reload.
+func TestPatchAuthFileFields_NestedNumbersMatchCredentialFileLoad(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "")
+
+	store := &memoryAuthStore{}
+	manager := coreauth.NewManager(store, nil, nil)
+	record := &coreauth.Auth{
+		ID:       "guard.json",
+		FileName: "guard.json",
+		Provider: "claude",
+		Attributes: map[string]string{
+			"path": "/tmp/guard.json",
+		},
+		Metadata: map[string]any{
+			"type": "claude",
+			"quota_guard": map[string]any{
+				"reserve_percent":       float64(15),
+				"reset_window":          "24h",
+				"final_reserve_percent": float64(5),
+				"traffic_shaping": map[string]any{
+					"requests_per_hour": float64(500),
+					"active_sessions":   float64(3),
+					"night":             true,
+				},
+			},
+		},
+	}
+	if _, errRegister := manager.Register(context.Background(), record); errRegister != nil {
+		t.Fatalf("failed to register auth record: %v", errRegister)
+	}
+
+	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, manager)
+
+	body := `{"name":"guard.json","quota_guard.reserve_percent":30,"quota_guard.traffic_shaping.requests_per_hour":600}`
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest(http.MethodPatch, "/v0/management/auth-files/fields", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	ctx.Request = req
+	h.PatchAuthFileFields(ctx)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status %d, got %d with body %s", http.StatusOK, rec.Code, rec.Body.String())
+	}
+
+	updated, ok := manager.GetByID("guard.json")
+	if !ok || updated == nil {
+		t.Fatalf("expected auth record to exist after patch")
+	}
+	guard, ok := updated.Metadata["quota_guard"].(map[string]any)
+	if !ok {
+		t.Fatalf("metadata.quota_guard = %T, want map[string]any", updated.Metadata["quota_guard"])
+	}
+	if got := guard["reserve_percent"]; got != float64(30) {
+		t.Fatalf("quota_guard.reserve_percent = %#v, want float64(30) as a credential file load would produce", got)
+	}
+	if got := guard["final_reserve_percent"]; got != float64(5) {
+		t.Fatalf("quota_guard.final_reserve_percent = %#v, want the untouched float64(5)", got)
+	}
+	shaping, ok := guard["traffic_shaping"].(map[string]any)
+	if !ok {
+		t.Fatalf("quota_guard.traffic_shaping = %T, want map[string]any", guard["traffic_shaping"])
+	}
+	if got := shaping["requests_per_hour"]; got != float64(600) {
+		t.Fatalf("traffic_shaping.requests_per_hour = %#v, want float64(600)", got)
+	}
+	if got := shaping["active_sessions"]; got != float64(3) {
+		t.Fatalf("traffic_shaping.active_sessions = %#v, want the untouched float64(3)", got)
+	}
+	if got := shaping["night"]; got != true {
+		t.Fatalf("traffic_shaping.night = %#v, want the untouched true", got)
+	}
+	if err := coreauth.ValidateQuotaReservePolicy(updated.Metadata); err != nil {
+		t.Fatalf("patched quota guard must parse without a file reload: %v", err)
+	}
+}
+
 func TestPatchAuthFileFields_MergeHeadersAndDeleteEmptyValues(t *testing.T) {
+
 	t.Setenv("MANAGEMENT_PASSWORD", "")
 
 	store := &memoryAuthStore{}

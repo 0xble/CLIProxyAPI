@@ -346,6 +346,19 @@ routing:
     # Set to 0 to keep the legacy 60-second cooldown; set to -1 to disable transient error cooldowns.
     transient-error-cooldown-seconds: 0
 
+  # Day/night window table for account traffic shaping. Disabled by default,
+  # and a disabled block changes no behavior. While enabled, background traffic
+  # inside the night window (start inclusive, end exclusive, in the given IANA
+  # zone; a window may wrap past midnight) is released from the per-account
+  # short-window limits (requests_per_hour and active_sessions). The weekly
+  # reserve still applies to background traffic, and interactive traffic is
+  # unchanged.
+  night-shift:
+    enabled: false
+    start: "00:00"                 # 24-hour HH:MM local clock time
+    end: "06:00"                   # 24-hour HH:MM local clock time
+    timezone: America/Los_Angeles  # IANA time zone name
+
 # Shared request/response behavior.
 requests:
   # Proxy URL. Supports socks5/http/https protocols. Example: socks5://user:pass@192.168.1.1:1080/

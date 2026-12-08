@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	executor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
@@ -315,7 +317,13 @@ func TestTrafficShapingReserveAndHysteresis(t *testing.T) {
 		t.Fatal("reserve did not drop to 5% near reset")
 	}
 	if !decide(reset.Add(-time.Hour), reset, "0.98", true) || decide(reset.Add(-time.Hour), reset, "0.98", false) {
-		t.Fatal("final 5% must be reserved for interactive traffic")
+		t.Fatal("final 5% must be reserved for background traffic only")
+	}
+	// The weekly reserve holds back background traffic only. Interactive traffic
+	// is never limited by it, wherever the window stands: below the normal
+	// reserve, at the floor of the final window, and inside the final window.
+	if decide(now, reset, "0.86", false) || decide(now, reset, "0.99", false) || decide(reset.Add(-10*time.Hour), reset, "0.96", false) {
+		t.Fatal("interactive traffic must never be held by the weekly reserve")
 	}
 	if decide(reset, reset, "0.98", true) || decide(now, reset, "invalid", true) {
 		t.Fatal("stale or unknown quota must not block")
@@ -330,6 +338,131 @@ func TestTrafficShapingReserveAndHysteresis(t *testing.T) {
 	_ = decide(now, now.Add(72*time.Hour), "0.8", false)
 	if near <= far || far <= trafficWeight(a, now) {
 		t.Fatal("weight must favor remaining quota and nearer reset")
+	}
+}
+
+// The weekly reserve holds back background traffic only. An interactive request
+// still routes to a guarded account below its floor, while a background request
+// on the same account is held by the reserve.
+func TestTrafficShapingReserveIsBackgroundOnly(t *testing.T) {
+	ctx := context.Background()
+	m := NewManager(nil, &FillFirstSelector{}, nil)
+	m.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
+	clock := &trafficTestClock{now: time.Now()}
+	m.SetContinuityClockForTest(clock)
+	guarded, spare := shapedAuth("reserve-guarded", false), shapedAuth("reserve-spare", false)
+	const model = "traffic-reserve-test-model"
+	for _, auth := range []*Auth{guarded, spare} {
+		if _, err := m.Register(ctx, auth); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerSchedulerModels(t, "claude", model, guarded.ID, spare.ID)
+	// 98% of the weekly window is spent with 48 hours to reset: 2% remain
+	// against a 15% reserve and against the 5% final floor alike, and no account
+	// has spent its hourly budget yet.
+	m.mu.Lock()
+	m.auths[guarded.ID].Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.98", clock.now.Add(48*time.Hour)), clock.now)
+	current := m.auths[guarded.ID]
+	m.mu.Unlock()
+	p, _ := trafficPolicyFor(current)
+
+	// Decision level: the interactive floor is 0 at every point of the window,
+	// while background traffic keeps the reserve floor, normal and final.
+	for _, at := range []time.Time{clock.now, clock.now.Add(23 * time.Hour), clock.now.Add(47 * time.Hour)} {
+		if d := m.trafficDecision(current, p, "fresh", false, false, at, 0, time.Time{}, "", ""); !d.until.IsZero() {
+			t.Fatalf("interactive request held by the weekly reserve at %s: %+v", at, d)
+		}
+		if d := m.trafficDecision(current, p, "", false, true, at, 0, time.Time{}, "", ""); !slices.Contains(d.reasons, "weekly_reserve") {
+			t.Fatalf("background request not held by the weekly reserve at %s: %+v", at, d)
+		}
+	}
+
+	pick := func(pickCtx context.Context, headers http.Header) (*Auth, error) {
+		t.Helper()
+		shapedCtx, opts := m.consumeTrafficClass(pickCtx, executor.Options{Headers: headers}, false)
+		a, _, _, err := m.pickWithTraffic(shapedCtx, []string{"claude"}, model, opts, nil)
+		return a, err
+	}
+	// Pick level: a background request goes to the account within its reserve
+	// without waiting on the guarded one.
+	if got, err := pick(ctx, http.Header{requestClassHeader: {"background"}}); err != nil || got == nil || got.ID != spare.ID || clock.waited != 0 {
+		t.Fatalf("background pick = %v, %v, waited %s; want %s without a wait", got, err, clock.waited, spare.ID)
+	}
+
+	// An interactive request with a new binding routes to the guarded account
+	// below its floor, with no policy wait.
+	m.Remove(ctx, spare.ID)
+	if got, err := pick(ctx, http.Header{"X-Session-Id": {"fresh"}}); err != nil || got == nil || got.ID != guarded.ID || clock.waited != 0 {
+		t.Fatalf("interactive pick below the reserve floor = %v, %v, waited %s; want %s", got, err, clock.waited, guarded.ID)
+	}
+
+	// A background request on that sole account is still deferred by the
+	// reserve instead of being routed.
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	clock.cancel = cancel
+	if got, err := pick(cancelCtx, http.Header{requestClassHeader: {"background"}}); !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("background pick below the reserve floor = %v, %v; want a deferral", got, err)
+	}
+	clock.cancel = nil
+
+	// The hard scheduler gate stays off the traffic-shaped path: only a request
+	// without the traffic class falls back to it.
+	if excluded, _ := isLegacyReserveExcludedForRequest(ctx, current, clock.now); !excluded {
+		t.Fatal("a request without the traffic class must keep the hard reserve gate")
+	}
+	shapedCtx, _ := m.consumeTrafficClass(ctx, executor.Options{Headers: http.Header{}}, false)
+	if excluded, _ := isLegacyReserveExcludedForRequest(shapedCtx, current, clock.now); excluded {
+		t.Fatal("an opted-in account on the traffic-shaped path must not hit the hard reserve gate")
+	}
+}
+
+// The night shift releases background traffic from the short-window limits only.
+// The weekly reserve still applies, interactive traffic is unchanged, and a
+// disabled or absent block changes nothing.
+func TestTrafficShapingNightShiftReleasesShortWindowLimits(t *testing.T) {
+	// 03:00 Pacific, inside the default midnight to 06:00 window.
+	now := time.Date(2026, 12, 9, 3, 0, 0, 0, trafficZone)
+	for _, tc := range []struct {
+		name     string
+		shift    internalconfig.NightShift
+		released bool
+	}{
+		{name: "absent block", shift: internalconfig.NightShift{}, released: false},
+		{name: "disabled block", shift: internalconfig.NightShift{Enabled: false, Start: "00:00", End: "06:00", Timezone: "America/Los_Angeles"}, released: false},
+		{name: "enabled inside the default window", shift: internalconfig.NightShift{Enabled: true}, released: true},
+		{name: "enabled inside an explicit window", shift: internalconfig.NightShift{Enabled: true, Start: "22:00", End: "06:00", Timezone: "America/Los_Angeles"}, released: true},
+		{name: "enabled outside the window", shift: internalconfig.NightShift{Enabled: true, Start: "08:00", End: "09:00", Timezone: "America/Los_Angeles"}, released: false},
+		{name: "enabled in another zone's day", shift: internalconfig.NightShift{Enabled: true, Start: "08:00", End: "09:00", Timezone: "UTC"}, released: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(nil, &FillFirstSelector{}, nil)
+			m.SetConfigSnapshot(&internalconfig.Config{Routing: internalconfig.RoutingConfig{NightShift: tc.shift}})
+			a := shapedAuth("night-shift", false)
+			m.auths[a.ID] = a
+			p, _ := trafficPolicyFor(a)
+			// The account has spent its one request per hour.
+			m.trafficAccountFor(a.ID).starts = []time.Time{now}
+
+			d := m.trafficDecision(a, p, "", false, true, now, 0, time.Time{}, "", "")
+			if held := slices.Contains(d.reasons, "hourly_cap"); held == tc.released {
+				t.Fatalf("background hourly cap held = %v, want %v: %+v", held, !tc.released, d)
+			}
+			// A new interactive binding keeps the short-window limits.
+			if d := m.trafficDecision(a, p, "fresh", false, false, now, 0, time.Time{}, "", ""); !slices.Contains(d.reasons, "hourly_cap") {
+				t.Fatalf("interactive request lost the hourly cap: %+v", d)
+			}
+			// The weekly reserve still applies to background traffic at night.
+			a.Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.95", now.Add(48*time.Hour)), now)
+			d = m.trafficDecision(a, p, "", false, true, now, 0, time.Time{}, "", "")
+			if !slices.Contains(d.reasons, "weekly_reserve") {
+				t.Fatalf("night shift released the weekly reserve: %+v", d)
+			}
+			if held := slices.Contains(d.reasons, "hourly_cap"); held == tc.released {
+				t.Fatalf("background hourly cap held = %v, want %v: %+v", held, !tc.released, d)
+			}
+		})
 	}
 }
 

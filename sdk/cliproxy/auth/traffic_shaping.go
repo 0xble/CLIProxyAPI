@@ -302,13 +302,18 @@ func (d *trafficDecision) delay(reason string, until time.Time) {
 	}
 }
 
+// trafficDecision is the soft limit set for one account. Interactive traffic is
+// never held by the weekly reserve: that reserve holds back background traffic
+// only, so an interactive request keeps its floor at 0.
 func (m *Manager) trafficDecision(a *Auth, p trafficPolicy, session string, pinned, background bool, now time.Time, day int, dawn time.Time, night, rest string) trafficDecision {
 	var d trafficDecision
 	// A soft limit must not turn an interactive binding into a failover.
 	if pinned && !background {
 		return d
 	}
-	if usage := m.traffic.accounts[a.ID]; usage != nil {
+	// The night shift releases background traffic from the short-window limits.
+	// The weekly reserve below still applies to it.
+	if usage := m.traffic.accounts[a.ID]; usage != nil && !(background && m.nightShiftActive(now)) {
 		if p.requests > 0 {
 			first := sort.Search(len(usage.starts), func(i int) bool { return usage.starts[i].Add(time.Hour).After(now) })
 			if len(usage.starts)-first >= p.requests {
@@ -340,38 +345,31 @@ func (m *Manager) trafficDecision(a *Auth, p trafficPolicy, session string, pinn
 	if background {
 		index = 1
 	}
-	if known && toReset > 0 {
-		floor := p.reserve.ReservePercent
+	// The weekly reserve holds back background traffic only. An interactive
+	// request is never limited by it, so the floor is evaluated for background
+	// traffic alone and stays at reserve_percent, dropping to
+	// final_reserve_percent inside reset_window.
+	if background && known && toReset > 0 {
+		floor := max(p.reserve.ReservePercent, 5)
 		recheck := r.ResetAt
 		if remaining >= p.reserve.FinalReservePercent {
 			recheck = r.ResetAt.Add(-p.reserve.ResetWindow)
-		} else if !background && remaining > 0 {
-			recheck = r.ResetAt.Add(-6 * time.Hour)
 		}
 		if toReset <= p.reserve.ResetWindow {
-			floor = p.reserve.FinalReservePercent
+			floor = max(p.reserve.FinalReservePercent, 5)
 		}
-		if !background && toReset <= 6*time.Hour {
-			floor = 0
-		}
-		if background {
-			floor = max(floor, 5)
-			if remaining < 5 {
-				recheck = r.ResetAt
-			}
+		if remaining < 5 {
+			recheck = r.ResetAt
 		}
 		latch := usage.reserves[index]
 		threshold := floor
-		if floor > 0 && latch.floor == floor && latch.reset.Equal(r.ResetAt) {
+		if latch.floor == floor && latch.reset.Equal(r.ResetAt) {
 			threshold = min(100, floor+2)
 		}
 		if remaining < threshold {
 			usage.reserves[index] = reserveLatch{floor: floor, reset: r.ResetAt}
 			if !recheck.After(now) {
 				recheck = r.ResetAt
-			}
-			if !background && toReset > 6*time.Hour {
-				recheck = minDeadline(recheck, r.ResetAt.Add(-6*time.Hour))
 			}
 			d.delay("weekly_reserve", recheck)
 		} else {
@@ -555,13 +553,6 @@ func withoutAPIKeys(auths []*Auth) []*Auth {
 	return out
 }
 
-func minDeadline(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
-}
-
 // Prefer ample weekly quota and accounts close to reset. Use a bounded
 // multiplier so existing operator weights keep their meaning. Unknown
 // quota is neutral, and this never changes configured priority tiers.
@@ -612,6 +603,20 @@ func weightedTrafficCandidates(ctx context.Context, auths []*Auth) []*Auth {
 		draw -= w
 	}
 	return tier[len(tier)-1:]
+}
+
+// nightShiftActive reports whether now falls inside the configured night-shift
+// window. It is false while the night shift is disabled or misconfigured, so an
+// absent block changes no behavior.
+func (m *Manager) nightShiftActive(now time.Time) bool {
+	if m == nil {
+		return false
+	}
+	cfg := m.runtimeConfigSnapshot()
+	if cfg == nil {
+		return false
+	}
+	return cfg.Routing.NightShift.Contains(now)
 }
 
 // trafficAccountFor is called under trafficMu.
