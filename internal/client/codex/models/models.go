@@ -158,7 +158,7 @@ func buildCodexClientModelsWithToolCapabilities(models []map[string]any, provide
 		}
 
 		entry := cloneCodexClientModelMap(defaultTemplate)
-		applyCodexClientModelMetadata(entry, id, model, optimizeMultiAgentV2, clientVersion)
+		applyCodexClientModelMetadata(entry, id, model, providersForModel, optimizeMultiAgentV2, clientVersion)
 		applyCodexClientMaxTokens(entry, model)
 		applyCodexClientSearchToolSupport(entry, id, false, searchToolProvidersForModel, toolSearchCapabilityForModel)
 		applyCPAWebSearchCapability(entry, id, webSearchCapabilityForModel, clientVersion)
@@ -668,7 +668,7 @@ func applyCodexClientSearchToolSupport(entry map[string]any, id string, template
 	}
 }
 
-func applyCodexClientModelMetadata(entry map[string]any, id string, model map[string]any, optimizeMultiAgentV2 bool, clientVersion string) {
+func applyCodexClientModelMetadata(entry map[string]any, id string, model map[string]any, providersForModel ProvidersForModelFunc, optimizeMultiAgentV2 bool, clientVersion string) {
 	info := registry.LookupModelInfo(id)
 
 	displayName := stringModelValue(model, "display_name")
@@ -725,7 +725,11 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 	if optimizeMultiAgentV2 {
 		entry["multi_agent_version"] = "v2"
 	}
-	entry["service_tiers"] = []any{}
+	if tiers, ok := model["service_tiers"]; ok && isPureCodexProvider(id, providersForModel) {
+		entry["service_tiers"] = cloneCodexClientModelValue(tiers)
+	} else {
+		entry["service_tiers"] = []any{}
+	}
 	nullCodexClientRequiredOptions(entry)
 
 	if contextWindow > 0 {

@@ -477,12 +477,12 @@ func TestApplyCodexClientModelMetadataPreservesMultiAgentVersionWhenDisabled(t *
 	entry := map[string]any{"multi_agent_version": "v1"}
 	model := map[string]any{"id": "custom-model"}
 
-	applyCodexClientModelMetadata(entry, "custom-model", model, false, "")
+	applyCodexClientModelMetadata(entry, "custom-model", model, nil, false, "")
 	if got := entry["multi_agent_version"]; got != "v1" {
 		t.Fatalf("disabled multi_agent_version = %#v, want preserved v1", got)
 	}
 
-	applyCodexClientModelMetadata(entry, "custom-model", model, true, "")
+	applyCodexClientModelMetadata(entry, "custom-model", model, nil, true, "")
 	if got := entry["multi_agent_version"]; got != "v2" {
 		t.Fatalf("enabled multi_agent_version = %#v, want v2", got)
 	}
@@ -2057,6 +2057,77 @@ func TestCodexClientModelsResponse_FallbackFiltersAudioFromDefaultTemplate(t *te
 	}
 	if cmp, okCmp := compareDottedVersions(stringModelValue(models[0], "minimal_client_version"), "0.153.4"); !okCmp || cmp > 0 {
 		t.Fatalf("fallback minimal_client_version = %q must remain compatible with older client 0.153.4", models[0]["minimal_client_version"])
+	}
+}
+
+func TestCodexClientModelsResponse_FallbackPreservesTiersForPureCodexModels(t *testing.T) {
+	_, revision := registry.GetCodexClientModelsSnapshot()
+	codexClientModelTemplatesMu.Lock()
+	previousLoaded := codexClientModelTemplatesLoaded
+	previousRevision := codexClientModelTemplatesRevision
+	previousTemplates := codexClientModelTemplates
+	previousDefault := codexClientDefaultTemplate
+	previousErr := codexClientModelTemplatesErr
+	codexClientModelTemplatesLoaded = false
+	codexClientModelTemplatesMu.Unlock()
+	t.Cleanup(func() {
+		codexClientModelTemplatesMu.Lock()
+		codexClientModelTemplatesLoaded = previousLoaded
+		codexClientModelTemplatesRevision = previousRevision
+		codexClientModelTemplates = previousTemplates
+		codexClientDefaultTemplate = previousDefault
+		codexClientModelTemplatesErr = previousErr
+		codexClientModelTemplatesMu.Unlock()
+	})
+
+	snapshot := []byte(`{"models":[{
+		"slug":"gpt-5.5",
+		"display_name":"GPT-5.5",
+		"description":"Fallback model.",
+		"base_instructions":"Full instructions",
+		"minimal_client_version":"0.153.0",
+		"visibility":"list",
+		"context_window":500000,
+		"max_context_window":872000,
+		"priority":1,
+		"default_reasoning_level":"low",
+		"supported_reasoning_levels":[{"effort":"low","description":"Fast"}],
+		"service_tiers":[{"id":"priority"}]
+	}]}`)
+	if _, _, errLoad := loadCodexClientModelTemplatesSnapshot(snapshot, revision); errLoad != nil {
+		t.Fatalf("loadCodexClientModelTemplatesSnapshot: %v", errLoad)
+	}
+
+	available := []map[string]any{{
+		"id": "gpt-6.2-sol",
+		"service_tiers": []any{
+			map[string]any{"id": "priority"},
+			map[string]any{"id": "ultrafast"},
+		},
+	}}
+	providers := func(id string) []string {
+		if id == "gpt-6.2-sol" {
+			return []string{"codex"}
+		}
+		return nil
+	}
+	resp := BuildResponseForClient(available, providers, false, "0.166.0")
+	models, ok := resp["models"].([]map[string]any)
+	if !ok || len(models) != 1 {
+		t.Fatalf("models = %#v, want one entry", resp["models"])
+	}
+	tiers, ok := models[0]["service_tiers"].([]any)
+	if !ok || len(tiers) != 2 || stringModelValue(tiers[0].(map[string]any), "id") != "priority" || stringModelValue(tiers[1].(map[string]any), "id") != "ultrafast" {
+		t.Fatalf("pure Codex service_tiers = %#v, want priority and ultrafast", models[0]["service_tiers"])
+	}
+
+	mixed := BuildResponseForClient(available, func(string) []string { return []string{"codex", "openai-compatibility"} }, false, "0.166.0")
+	mixedModels, ok := mixed["models"].([]map[string]any)
+	if !ok || len(mixedModels) != 1 {
+		t.Fatalf("mixed models = %#v, want one entry", mixed["models"])
+	}
+	if tiers, ok := mixedModels[0]["service_tiers"].([]any); !ok || len(tiers) != 0 {
+		t.Fatalf("mixed service_tiers = %#v, want empty array", mixedModels[0]["service_tiers"])
 	}
 }
 
