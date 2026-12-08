@@ -282,7 +282,7 @@ routing:
     # Providers that send no quota headers are counted locally against the plan's
     # published limits, per account and window. Claude and Codex read headers and
     # take no pool. Counts need server.kv-store, resume after a restart, and read
-    # as stale until the next counted response. unit is requests.
+    # as stale until the next counted response. unit is requests or tokens.
     # pools:
     #   - name: kimi-plan
     #     provider: kimi
