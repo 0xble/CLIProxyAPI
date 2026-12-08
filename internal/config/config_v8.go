@@ -1263,6 +1263,10 @@ func ValidateV8Config(data []byte) error {
 	if errValidate := (*Config)(&cfg).ValidateCodexCreditResetDays(); errValidate != nil {
 		return errValidate
 	}
+	(*Config)(&cfg).NormalizeQuotaPools()
+	if errValidate := (*Config)(&cfg).ValidateQuotaPools(); errValidate != nil {
+		return errValidate
+	}
 	if errModels := cfg.Models.Validate(); errModels != nil {
 		return errModels
 	}

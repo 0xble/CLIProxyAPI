@@ -191,6 +191,7 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	} else {
 		cfg = cfg.CloneForRuntime()
 	}
+	cfg.NormalizeQuotaPools()
 	applyQuotaRoutingConfig(&cfg.Routing.QuotaRouting)
 	applyCodexCreditGuardConfig(cfg)
 	m.mu.RLock()

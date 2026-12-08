@@ -172,6 +172,10 @@ type quotaBindPolicy struct {
 	baselinePerHour     float64
 	refreshWait         time.Duration
 	staleDeadline       time.Duration
+	// pools holds the counted pools by provider. readings holds each counted
+	// account's reading for one scoring pass and replaces its header quota.
+	pools    map[string]internalconfig.QuotaPoolConfig
+	readings map[string]countedReading
 }
 
 func (m *Manager) quotaBindPolicy() quotaBindPolicy {
@@ -192,6 +196,7 @@ func (m *Manager) quotaBindPolicy() quotaBindPolicy {
 		return policy
 	}
 	policy.enabled = true
+	policy.pools = quotaPoolsByProvider(cfg)
 	settings := cfg.Routing.QuotaRouting
 	if settings.MaxReadingAge > 0 && settings.MaxReadingAge < policy.maxAge {
 		policy.maxAge = settings.MaxReadingAge
@@ -221,35 +226,43 @@ func (m *Manager) quotaBindPolicy() quotaBindPolicy {
 	return policy
 }
 
-// quotaBindProvider reports the concrete provider a scored bind applies to.
-// Mixed pools are scored only when every hard-available candidate shares one
-// scored provider, so a bind never crosses families.
-func quotaBindProvider(provider string, candidates []*Auth) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "claude", "codex":
-		return strings.ToLower(strings.TrimSpace(provider)), true
-	case "mixed":
-		found := ""
-		for _, candidate := range candidates {
-			if candidate == nil {
-				continue
-			}
-			name := strings.ToLower(strings.TrimSpace(candidate.Provider))
-			if name != "claude" && name != "codex" {
-				return "", false
-			}
-			if found == "" {
-				found = name
-				continue
-			}
-			if found != name {
-				return "", false
-			}
+// quotaBindProvider reports the concrete provider a scored bind applies to. A
+// provider is scored when it reads quota headers (claude, codex) or has a
+// counted pool. Mixed pools are scored only when every hard-available candidate
+// shares one scored provider, so a bind never crosses families.
+func quotaBindProvider(provider string, candidates []*Auth, pools map[string]internalconfig.QuotaPoolConfig) (string, bool) {
+	scored := func(name string) bool {
+		if internalconfig.IsQuotaHeaderProvider(name) {
+			return true
 		}
-		return found, found != ""
-	default:
-		return "", false
+		_, counted := pools[name]
+		return counted
 	}
+	name := strings.ToLower(strings.TrimSpace(provider))
+	if name != "mixed" {
+		if name == "" || !scored(name) {
+			return "", false
+		}
+		return name, true
+	}
+	found := ""
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		candidateName := strings.ToLower(strings.TrimSpace(candidate.Provider))
+		if !scored(candidateName) {
+			return "", false
+		}
+		if found == "" {
+			found = candidateName
+			continue
+		}
+		if found != candidateName {
+			return "", false
+		}
+	}
+	return found, found != ""
 }
 
 type quotaBindAccount struct {
@@ -286,7 +299,13 @@ func (b *quotaBinder) scoreQuotaBinding(provider string, candidates []*Auth, pol
 			allowance:        policy.allowance,
 			baselinePerHour:  policy.baselinePerHour,
 		}
-		class, score := classifyQuotaBind(provider, candidate.Quota, budget, now)
+		var class quotaBindClass
+		var score quotaBindScore
+		if reading, ok := policy.readings[candidate.ID]; ok {
+			class, score = classifyCountedQuotaBind(candidate.Quota, reading, budget, now)
+		} else {
+			class, score = classifyQuotaBind(provider, candidate.Quota, budget, now)
+		}
 		rows = append(rows, quotaBindAccount{auth: candidate, class: class, score: score})
 	}
 	if len(rows) == 0 {
@@ -409,10 +428,11 @@ func (m *Manager) pickQuotaBind(ctx context.Context, provider, model string, can
 	if !policy.enabled || executionID == "" || !lane.optedIn {
 		return nil, false, nil
 	}
-	scoredProvider, ok := quotaBindProvider(provider, candidates)
+	scoredProvider, ok := quotaBindProvider(provider, candidates, policy.pools)
 	if !ok {
 		return nil, false, nil
 	}
+	policy.readings = m.countedReadings(ctx, scoredProvider, candidates, policy.pools, time.Now())
 	background := false
 	if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
 		background = request.background
@@ -437,8 +457,10 @@ func (m *Manager) pickQuotaBind(ctx context.Context, provider, model string, can
 	}
 	if len(decision.refresh) > 0 {
 		m.refreshQuotaReadings(ctx, decision.refresh, model, policy.refreshWait)
+		refreshed := m.currentQuotaAuths(decision.refresh)
+		policy.readings = m.countedReadings(ctx, scoredProvider, refreshed, policy.pools, time.Now())
 		binder.mu.Lock()
-		decision = binder.scoreQuotaBinding(scoredProvider, m.currentQuotaAuths(decision.refresh), policy, background, executionID, time.Now())
+		decision = binder.scoreQuotaBinding(scoredProvider, refreshed, policy, background, executionID, time.Now())
 		binder.mu.Unlock()
 		if decision.auth != nil {
 			if decision.exploration {

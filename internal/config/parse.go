@@ -103,6 +103,10 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	if errValidate := cfg.ValidateCodexCreditResetDays(); errValidate != nil {
 		return nil, errValidate
 	}
+	cfg.NormalizeQuotaPools()
+	if errValidate := cfg.ValidateQuotaPools(); errValidate != nil {
+		return nil, errValidate
+	}
 	if errValidate := cfg.ValidateCredentialWeights(); errValidate != nil {
 		return nil, errValidate
 	}

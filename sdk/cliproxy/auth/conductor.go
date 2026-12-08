@@ -225,10 +225,13 @@ type Manager struct {
 	// quotaBinderState holds bind-time reservations. It is created on first use.
 	quotaBinderOnce  sync.Once
 	quotaBinderState *quotaBinder
-	trafficMu        sync.Mutex
-	traffic          trafficShapingState
-	configCooldownMu sync.Mutex
-	syncSchedulerMu  sync.Mutex
+	// quotaCounterState counts responses for providers with no quota headers.
+	quotaCounterOnce  sync.Once
+	quotaCounterState *quotaPoolCounter
+	trafficMu         sync.Mutex
+	traffic           trafficShapingState
+	configCooldownMu  sync.Mutex
+	syncSchedulerMu   sync.Mutex
 	// executionSeq stamps upstream dispatches with a monotonic sequence used
 	// to reject cooldown clears from executions dispatched before the cooldown.
 	executionSeq                atomic.Uint64
