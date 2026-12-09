@@ -12,6 +12,14 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Retire when upstream ships an equivalent per-key spend cap. Re-check each upstream merge for `codex-api-key` budget fields.
 - Add a `spendGuardPrices` row when a new model is first routed to a metered key. Rates come from developers.openai.com/api/docs/pricing.
 
+## Dormant: PR #76 (Claude reserve, background-only)
+
+- Merge: `8f644f23f7a92bf8bf6a4bf440d6d0d52cc36c6b` (PR #76: background-only Claude reserve, traffic class header, `routing.night-shift`). It stays merged on fork main but is unused.
+- Status: dormant as of 2026-12-09. The Claude reserve is enforced by the Hermes launch check, not by CPA. Live CPA stays on release `054a3226`, which predates #76, so nothing in production runs this code.
+- Night shift: the `routing.night-shift` setting stays off. Do not enable it.
+- Retire-by: 2027-01-15.
+- Revert condition: on 2027-01-15, revert #76 with a focused revert of the merge commit, unless a later CPA release needs it, for example if the night-shift setting is put into use. Do not revert before that date, since a revert would drop the night-shift code path.
+
 ## Current candidate: v8.1.22
 
 Upstream `v8.1.22` (`f54522960`) is merged over fork main `fc09f96f8` (v8.1.20 plus the x/net bump of #80 and the Codex API-key spend guard of #81). It carries upstream v8.1.21 and v8.1.22. The merge applied with no conflicts, and CPA-001 through CPA-014 are carried unchanged.
