@@ -21,7 +21,10 @@ func nativeStoreGit(t *testing.T, dir string, args ...string) string {
 	if errLookup != nil {
 		t.Skip("native Git is required")
 	}
-	args = append([]string{"-C", dir, "-c", "user.name=Git Store Test", "-c", "user.email=git-store@example.test", "-c", "commit.gpgsign=false"}, args...)
+	// Auto-gc and auto-maintenance detach background processes (also inside the
+	// local remote that receive-pack runs in) that keep writing while t.TempDir
+	// cleanup removes the repositories.
+	args = append([]string{"-C", dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "receive.autogc=false", "-c", "user.name=Git Store Test", "-c", "user.email=git-store@example.test", "-c", "commit.gpgsign=false"}, args...)
 	cmd := exec.Command(gitPath, args...)
 	out, errRun := cmd.CombinedOutput()
 	if errRun != nil {
