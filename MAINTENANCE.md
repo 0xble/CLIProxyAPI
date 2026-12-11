@@ -4,6 +4,14 @@
 
 The hosted `pr-test-build` workflow's `build` job runs `bin/ci gate` on the exact pull request head: `go test ./... -count=1`, `go vet ./...`, the server build and the `-h` smoke. Tests run on the committed tree, before the model catalog refresh, with an empty `HOME` and no credentials. The job then refreshes the catalog and repeats the native and Solaris builds. The `build` check on `main` is the only merge gate since the local semaphore gate was retired on 2026-12-02. PR #68 merged a regression the earlier routing-test subset missed.
 
+## Fork patch: Codex API-key spend guard
+
+A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and parked before its prepaid balance runs out. Code: `sdk/cliproxy/auth/spend_guard.go`, wired through `authSelectionEligibility.allows` (every selection path), the usage plugin registered in `sdk/cliproxy/builder.go`, and the `budget-usd`/`budget-since` fields on `CodexKey`. Spend persists per key in `server.kv-store` and is read at `GET /v0/management/quota/spend-guard`.
+
+- Parks at `budget-usd` minus the larger of 10% or $25. A missing or non-positive budget, an unreadable ledger, and a model absent from `spendGuardPrices` are never eligible.
+- Retire when upstream ships an equivalent per-key spend cap. Re-check each upstream merge for `codex-api-key` budget fields.
+- Add a `spendGuardPrices` row when a new model is first routed to a metered key. Rates come from developers.openai.com/api/docs/pricing.
+
 ## Current candidate: v8.1.15
 
 Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`2609fdf2`), `v8.1.14` (`c5e4a6d6`) and `v8.1.15` (`720de54a`) are merged over fork main `8c5c34f3a` (v8.1.10 plus CPA-001 and the quota-aware bind scoring from #68) as 5 sequential merge commits, so `git describe` stays on the newest upstream tag. v8.1.12 moves the Antigravity Hub client fallback to 2.37.0.

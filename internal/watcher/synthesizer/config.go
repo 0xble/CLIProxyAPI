@@ -331,6 +331,15 @@ func (s *ConfigSynthesizer) synthesizeCodexStyleKeys(ctx *SynthesisContext, entr
 		if entry.Websockets {
 			attrs["websockets"] = "true"
 		}
+		if provider == "codex" && key != "" {
+			// A metered key without a positive budget stays ineligible.
+			budget := 0.0
+			if entry.BudgetUSD != nil {
+				budget = *entry.BudgetUSD
+			}
+			attrs[coreauth.AttributeCodexBudgetUSD] = strconv.FormatFloat(budget, 'f', -1, 64)
+			attrs[coreauth.AttributeCodexBudgetSince] = strings.TrimSpace(entry.BudgetSince)
+		}
 		if provider == "codex" && key != "" && entry.CreditResetDay >= 1 && entry.CreditResetDay <= 31 {
 			attrs[coreauth.AttributeCodexCreditResetDay] = strconv.Itoa(entry.CreditResetDay)
 		}

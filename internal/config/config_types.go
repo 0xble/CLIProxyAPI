@@ -1129,6 +1129,15 @@ type CodexKey struct {
 	// CreditResetDay opts into monthly credit parking (UTC, 1–31). Zero disables it.
 	CreditResetDay int `yaml:"credit-reset-day,omitempty" json:"credit-reset-day,omitempty"`
 
+	// BudgetUSD is the key's prepaid billing balance in dollars at BudgetSince.
+	// The spend guard meters responses at list price and parks the key before
+	// this budget runs out. Omitted, zero or negative leaves the key ineligible.
+	BudgetUSD *float64 `yaml:"budget-usd,omitempty" json:"budget-usd,omitempty"`
+
+	// BudgetSince labels the billing reading BudgetUSD came from (for example
+	// an RFC 3339 time). Changing it starts a fresh ledger for the key.
+	BudgetSince string `yaml:"budget-since,omitempty" json:"budget-since,omitempty"`
+
 	// APIKey is the authentication key for accessing Codex API services.
 	APIKey string `yaml:"api-key" json:"api-key"`
 

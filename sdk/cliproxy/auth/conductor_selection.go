@@ -170,6 +170,9 @@ func (e authSelectionEligibility) allowsBeforeCreditGuard(auth *Auth, model stri
 	if e.disallowFreeAuth && isFreeCodexAuth(auth) {
 		return false
 	}
+	if spendGuardBlocked(auth, model) {
+		return false
+	}
 	return auth.allowsModelProtocol(model, e.decisions)
 }
 
