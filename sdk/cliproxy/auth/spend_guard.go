@@ -279,6 +279,13 @@ func (m *Manager) spendGuardBlocksSelected(auth *Auth, model string) bool {
 	return spendGuardBlocked(auth, model)
 }
 
+// SpendGuardBlockedAuth reports whether the guard keeps auth from taking another
+// turn on an already bound connection. Home execution-session auths can omit
+// local attributes, so the local credential is the one checked.
+func (m *Manager) SpendGuardBlockedAuth(auth *Auth) bool {
+	return m.spendGuardBlocksSelected(auth, "")
+}
+
 // SpendGuardUsagePluginName is the name to register the metering plugin under.
 func SpendGuardUsagePluginName() string { return spendGuardPluginName }
 

@@ -305,6 +305,10 @@ func TestSpendGuardBlocksBoundConnectionsAndHomeSelections(t *testing.T) {
 	if !m.spendGuardBlocksSelected(stripped, spendGuardTestModel) {
 		t.Fatal("a Home selection without attributes must be judged by the local credential")
 	}
+	// A bound websocket follow-up sees the attribute-stripped Home auth too.
+	if !m.SpendGuardBlockedAuth(stripped) {
+		t.Fatal("a bound Home follow-up without attributes must be judged by the local credential")
+	}
 }
 
 func TestSpendGuardBlocksHomeSelectionForUnpricedModel(t *testing.T) {
