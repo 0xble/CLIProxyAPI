@@ -381,9 +381,11 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				e.invalidateUpstreamConn(sess, conn, "upstream_error", wsErr)
 			}
 			if errClearReplay := clearCodexReasoningReplayOnWebsocketError(ctx, replayScope, payload); errClearReplay != nil {
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 				return resp, errClearReplay
 			}
 			helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
+			publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, wsErr)
 			return resp, wsErr
 		}
 		if streamErr, terminalBody, ok := codexTerminalFailureErrWithCooling(payload, e.modelLevelCooling()); ok {
@@ -392,8 +394,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				e.invalidateUpstreamConn(sess, conn, "terminal_failure", streamErr)
 			}
 			if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, streamErr.StatusCode(), terminalBody); errClearReplay != nil {
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 				return resp, errClearReplay
 			}
+			publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, streamErr)
 			return resp, streamErr
 		}
 
@@ -414,7 +418,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				}
 				streamErr := newCodexEmptyIncompleteStreamError()
 				helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-				reporter.PublishFailure(ctx, streamErr)
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, streamErr)
 				return resp, streamErr
 			}
 			payload = patchCodexCompletedOutput(payload, outputItemsByIndex, outputItemsFallback)
