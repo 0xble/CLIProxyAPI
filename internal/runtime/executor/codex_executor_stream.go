@@ -292,11 +292,11 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 					closeBootstrapBody()
 					if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, streamErr.StatusCode(), terminalBody); errClearReplay != nil {
 						helps.RecordAPIResponseError(ctx, e.cfg, errClearReplay)
-						reporter.PublishFailure(ctx, errClearReplay)
+						publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, errClearReplay)
 						return nil, errClearReplay
 					}
 					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-					reporter.PublishFailure(ctx, streamErr)
+					publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, streamErr)
 					creditExhausted := isCodexCreditExhaustedError(terminalBody)
 					overloadFailover := isCodexOverloadBootstrapFailure(terminalBody)
 					accountQuotaFailover := isCodexAccountQuotaError(terminalBody)
@@ -334,7 +334,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 					closeBootstrapBody()
 					streamErr := newCodexEmptyIncompleteStreamError()
 					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-					reporter.PublishFailure(ctx, streamErr)
+					publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, streamErr)
 					// Not an overload rejection, so it keeps its in-stream delivery: flush what is
 					// held and hand the error downstream, matching the websocket executor and the
 					// contract that only overload and rate-limit rejections fail the attempt over.
@@ -506,7 +506,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 				if streamErr, terminalBody, ok := codexTerminalFailureErrWithCooling(data, e.modelLevelCooling()); ok {
 					if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, streamErr.StatusCode(), terminalBody); errClearReplay != nil {
 						helps.RecordAPIResponseError(ctx, e.cfg, errClearReplay)
-						reporter.PublishFailure(ctx, errClearReplay)
+						publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, errClearReplay)
 						select {
 						case out <- cliproxyexecutor.StreamChunk{Err: errClearReplay}:
 						case <-ctx.Done():
@@ -514,7 +514,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 						return
 					}
 					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-					reporter.PublishFailure(ctx, streamErr)
+					publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, streamErr)
 					select {
 					case out <- cliproxyexecutor.StreamChunk{Err: streamErr}:
 					case <-ctx.Done():
@@ -527,7 +527,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 				if helps.IsCodexTerminalEmptyIncomplete(data, len(outputItemsByIndex)+len(outputItemsFallback), sawOutputDelta) {
 					streamErr := newCodexEmptyIncompleteStreamError()
 					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-					reporter.PublishFailure(ctx, streamErr)
+					publishCodexFailureWithUsage(ctx, reporter, data, outputItemsByIndex, outputItemsFallback, streamErr)
 					select {
 					case out <- cliproxyexecutor.StreamChunk{Err: streamErr}:
 					case <-ctx.Done():

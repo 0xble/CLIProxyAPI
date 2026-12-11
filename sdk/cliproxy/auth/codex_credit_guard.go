@@ -264,6 +264,36 @@ func (m *Manager) codexCreditGuardBlocksSelected(auth *Auth, speedTier bool) boo
 // pickHomeDispatchSelection applies codex.credit-guard to Home dispatch: a
 // selection the guard rejects is released and Home is asked again without it.
 func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, opts cliproxyexecutor.Options) (*HomeDispatchSelection, error) {
+	if m == nil {
+		return m.pickHomeDispatchSelectionUnguarded(ctx, model, opts)
+	}
+	spendBlocked := make(map[string]struct{})
+	for {
+		selection, err := m.pickHomeDispatchSelectionCreditGuarded(ctx, model, opts)
+		if err != nil {
+			return nil, err
+		}
+		auth := selection.CloneAuth()
+		if !m.spendGuardBlocksSelected(auth, model) {
+			return selection, nil
+		}
+		authID := ""
+		if auth != nil {
+			authID = strings.TrimSpace(auth.ID)
+		}
+		log.WithFields(log.Fields{"auth": authID}).Info("codex spend guard: Home selection skipped")
+		if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, "codex_spend_guard"); errEnd != nil {
+			return nil, errEnd
+		}
+		if _, repeated := spendBlocked[authID]; repeated || authID == "" {
+			return nil, &Error{Code: "auth_not_found", Message: "no auth available within codex spend guard"}
+		}
+		spendBlocked[authID] = struct{}{}
+		opts = withHomeExcludedAuthIDs(opts, spendBlocked)
+	}
+}
+
+func (m *Manager) pickHomeDispatchSelectionCreditGuarded(ctx context.Context, model string, opts cliproxyexecutor.Options) (*HomeDispatchSelection, error) {
 	if m == nil || codexCreditGuard.Load() == nil {
 		return m.pickHomeDispatchSelectionUnguarded(ctx, model, opts)
 	}

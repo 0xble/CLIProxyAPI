@@ -221,6 +221,9 @@ func (e authSelectionEligibility) allowsBeforeCreditGuard(auth *Auth, model stri
 	if e.disallowsForImageGeneration(auth) {
 		return false
 	}
+	if spendGuardBlocked(auth, model) {
+		return false
+	}
 	return auth.allowsModelProtocol(model, e.decisions)
 }
 

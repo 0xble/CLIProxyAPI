@@ -956,6 +956,14 @@ upstream:
 #           # on this day of the month (or the last day of a shorter month). Omit to disable.
 #           # Enable routing.cooldown.save-cooldown-status to retain an active park across restarts.
 #           # credit-reset-day: 1
+#           # Spend guard. budget-usd is the key's live prepaid balance in dollars at
+#           # budget-since. CPA meters each response at list price, persists the total
+#           # per key in server.kv-store, and parks the key at budget-usd minus the larger
+#           # of 10% or $25. A key with no budget-usd, a budget of 0 or less, an unreadable
+#           # ledger, or a model with no list price is never eligible. Change budget-since
+#           # when you reseed the budget from a new billing reading to start a fresh ledger.
+#           # budget-usd: 150
+#           # budget-since: "2026-12-11T00:00:00Z"
 #           disable-codex-cloaking: false # optional: true disables cloaking; OAuth provider settings do not apply here
 #           alpha-search: false # optional: allow this key to serve /v1/alpha/search via base-url + /alpha/search
 #           websockets: false # optional: use the Codex upstream WebSocket transport

@@ -4,6 +4,14 @@
 
 The hosted `pr-test-build` workflow's `build` job runs `bin/ci gate` on the exact pull request head: `go test ./... -count=1`, `go vet ./...`, the server build and the `-h` smoke. Tests run on the committed tree, before the model catalog refresh, with an empty `HOME` and no credentials. The job then refreshes the catalog and repeats the native and Solaris builds. The `build` check on `main` is the only merge gate since the local semaphore gate was retired on 2026-12-02. PR #68 merged a regression the earlier routing-test subset missed.
 
+## Fork patch: Codex API-key spend guard
+
+A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and parked before its prepaid balance runs out. Code: `sdk/cliproxy/auth/spend_guard.go`, wired through `authSelectionEligibility.allows` (every selection path), the usage plugin registered in `sdk/cliproxy/builder.go`, and the `budget-usd`/`budget-since` fields on `CodexKey`. Spend persists per key in `server.kv-store` and is read at `GET /v8/management/routing/spend-guard`. Home dispatch (`pickHomeDispatchSelection`) and bound websocket follow-up turns (`WithWebsocketAuthCheck`) consult the same guard. Failed responses that carry usage are metered, and web search calls are priced at $10 per 1,000. Known residual: metering happens after a response completes, so concurrent in-flight responses can run past the park line by up to the margin (the larger of 10% or $25); the margin is the bound, not a reservation.
+
+- Parks at `budget-usd` minus the larger of 10% or $25. A missing or non-positive budget, an unreadable ledger, and a model absent from `spendGuardPrices` are never eligible.
+- Retire when upstream ships an equivalent per-key spend cap. Re-check each upstream merge for `codex-api-key` budget fields.
+- Add a `spendGuardPrices` row when a new model is first routed to a metered key. Rates come from developers.openai.com/api/docs/pricing.
+
 ## Current candidate: v8.1.20
 
 Upstream `v8.1.20` (`8aaf875c`) is merged over fork main `b1db07dd5` (v8.1.15 plus CPA-001 through CPA-012, quota-aware routing, the weekly background reserve and the gate-flake fixes of #78). The merge supersedes the `v8.1.17` draft (#73) and carries upstream v8.1.16 through v8.1.20.

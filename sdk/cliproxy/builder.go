@@ -319,6 +319,7 @@ func (b *Builder) Build() (*Service, error) {
 	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
 	coreManager.SetConfig(b.cfg)
 	usage.RegisterNamedPlugin(coreauth.QuotaPoolUsagePluginName(), coreManager.QuotaPoolUsagePlugin())
+	usage.RegisterNamedPlugin(coreauth.SpendGuardUsagePluginName(), coreManager.SpendGuardUsagePlugin())
 	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	if pluginHost != nil {
 		coreManager.SetPluginScheduler(pluginHost)
