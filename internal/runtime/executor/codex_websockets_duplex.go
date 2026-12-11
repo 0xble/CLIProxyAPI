@@ -1113,7 +1113,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 			}
 			if replayErr != nil {
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", replayErr)
-				eventReporter.PublishFailure(ctx, replayErr)
+				publishCodexFailureWithUsage(ctx, eventReporter, payload, outputItems, outputFallback, replayErr)
 				send(cliproxyexecutor.StreamChunk{Err: replayErr})
 				return
 			}
@@ -1121,7 +1121,7 @@ func (e *CodexWebsocketsExecutor) streamCodexDuplex(
 				var status interface{ StatusCode() int }
 				terminalBusinessRejection = errors.As(terminalErr, &status) && status.StatusCode() == http.StatusBadRequest
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", terminalErr)
-				eventReporter.PublishFailure(ctx, terminalErr)
+				publishCodexFailureWithUsage(ctx, eventReporter, payload, outputItems, outputFallback, terminalErr)
 				if isInitialResponse {
 					send(cliproxyexecutor.StreamChunk{Err: terminalErr})
 					return

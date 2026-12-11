@@ -28,7 +28,7 @@ const (
 
 	spendGuardPluginName = "spend-guard"
 	spendGuardKeyPrefix  = "spend-guard:v1:"
-	spendGuardLedgerTTL  = 400 * 24 * time.Hour
+	spendGuardLedgerTTL  = 10 * 365 * 24 * time.Hour
 	microsPerUSD         = 1_000_000
 
 	// SpendGuardMarginFraction and SpendGuardMarginMinUSD set how far below the

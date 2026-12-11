@@ -460,11 +460,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						closeCodexWebsocketSession(sess, "replay_clear_error")
 					}
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
-					reporter.PublishFailure(ctx, errClearReplay)
+					publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 					return nil, errClearReplay
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
-				reporter.PublishFailure(ctx, wsErr)
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, wsErr)
 				if timeoutReached {
 					helps.LogWithRequestID(ctx).Debugf("codex websockets executor: bootstrap error after %d messages read / %v, time budget exhausted; delivering in-stream", bufferedFrames, timeSinceStart)
 					bootstrapTerminalErr = wsErr
@@ -507,11 +507,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						closeCodexWebsocketSession(sess, "replay_clear_error")
 					}
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
-					reporter.PublishFailure(ctx, errClearReplay)
+					publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 					return nil, errClearReplay
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", streamErr)
-				reporter.PublishFailure(ctx, streamErr)
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, streamErr)
 				if failoverPending {
 					if isEphemeralSession {
 						closeCodexWebsocketSession(sess, "bootstrap_overload")
@@ -757,7 +757,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				if errClearReplay := clearCodexReasoningReplayOnWebsocketError(ctx, replayScope, payload); errClearReplay != nil {
 					terminateErr = errClearReplay
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
-					reporter.PublishFailure(ctx, errClearReplay)
+					publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 					_ = send(cliproxyexecutor.StreamChunk{Err: errClearReplay})
 					if emittedPayload {
 						sess.notifyUpstreamDisconnect(wsErr)
@@ -765,7 +765,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					return
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
-				reporter.PublishFailure(ctx, wsErr)
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, wsErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: wsErr})
 				if emittedPayload {
 					sess.notifyUpstreamDisconnect(wsErr)
@@ -785,7 +785,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				if errClearReplay := clearCodexReasoningReplayOnInvalidSignature(ctx, replayScope, streamErr.StatusCode(), terminalBody); errClearReplay != nil {
 					terminateErr = errClearReplay
 					helps.RecordAPIWebsocketError(ctx, e.cfg, "replay_clear_error", errClearReplay)
-					reporter.PublishFailure(ctx, errClearReplay)
+					publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, errClearReplay)
 					_ = send(cliproxyexecutor.StreamChunk{Err: errClearReplay})
 					if emittedPayload {
 						sess.notifyUpstreamDisconnect(streamErr)
@@ -793,7 +793,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					return
 				}
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", streamErr)
-				reporter.PublishFailure(ctx, streamErr)
+				publishCodexFailureWithUsage(ctx, reporter, payload, outputItemsByIndex, outputItemsFallback, streamErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: streamErr})
 				if emittedPayload {
 					sess.notifyUpstreamDisconnect(streamErr)

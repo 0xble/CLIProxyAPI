@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"sort"
 	"strconv"
@@ -834,4 +835,15 @@ func isCodexOverloadBootstrapFailure(body []byte) bool {
 	default:
 		return false
 	}
+}
+
+// publishCodexFailureWithUsage publishes a terminal failure together with any usage the failed
+// response carried. Upstream bills those tokens, and the reporter publishes once, so a bare
+// PublishFailure would drop them from the per-key spend guard.
+func publishCodexFailureWithUsage(ctx context.Context, reporter *helps.UsageReporter, payload []byte, itemsByIndex map[int64][]byte, fallback [][]byte, errs ...error) {
+	if detail, ok := helps.ParseCodexUsageWithOutputItems(payload, itemsByIndex, fallback); ok {
+		reporter.PublishFailureWithDetail(ctx, detail, errs...)
+		return
+	}
+	reporter.PublishFailure(ctx, errs...)
 }
