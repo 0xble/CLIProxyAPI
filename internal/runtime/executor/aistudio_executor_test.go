@@ -794,11 +794,14 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			var cancelOnce sync.Once
 			// The executor queues the error event and the terminal error chunk
 			// back to back, and the conductor records the failure only when it
-			// reads that chunk. Cancelling as soon as the event is visible races
-			// the two: if the cancellation wins, the conductor discards the
-			// chunk and no failure result exists, which the product does not
-			// promise. Wait for the recorded result first so the cancellation
-			// lands after the error but before the chunk reaches this client.
+			// reads that chunk. The conductor deliberately discards a chunk
+			// error it reads after the context is canceled (plain client
+			// cancellations are not credential failures), so cancelling as soon
+			// as the event is visible races the two and the product does not
+			// promise a result. Wait for the recorded result, then cancel while
+			// the terminal chunk is still undelivered. The assertions after the
+			// loop then pin that the cancellation neither duplicates nor cools
+			// the recorded failure.
 			var recordedResults <-chan cliproxyauth.Result = resultHook.results
 			for chunk := range streamRes.Chunks {
 				if strings.Contains(string(chunk.Payload), "event: error") {
@@ -809,6 +812,10 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 							replay <- recorded
 						case <-time.After(30 * time.Second):
 							t.Error("timed out waiting for conductor to record the error before cancelling")
+							// Release the relay goroutine before failing.
+							cancel()
+							close(canceled)
+							return
 						}
 						recordedResults = replay
 						cancel()
@@ -820,6 +827,16 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 			assertMalformedFunctionCallConductorResultUncooled(t, manager, auth.ID, "gemini-4-argon", recordedResults)
 			if errClient := <-clientDone; errClient != nil {
 				t.Fatal(errClient)
+			}
+			// The stream has fully unwound after the cancellation: it must not
+			// have recorded a second result or changed the auth counters.
+			select {
+			case extra := <-resultHook.results:
+				t.Fatalf("cancellation after the recorded failure produced an extra conductor result: %+v", extra)
+			default:
+			}
+			if updated, okAuth := manager.GetByID(auth.ID); !okAuth || updated.Failed != 1 || updated.Success != 0 || updated.Unavailable || !updated.NextRetryAfter.IsZero() {
+				t.Fatalf("auth state after cancellation = %+v, want exactly 1 uncooled failure", updated)
 			}
 		})
 	}
