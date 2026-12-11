@@ -1,6 +1,6 @@
 module github.com/router-for-me/CLIProxyAPI/v8/examples/plugin/codex-service-tier/go
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.5
