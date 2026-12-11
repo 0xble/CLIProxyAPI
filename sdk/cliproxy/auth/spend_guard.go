@@ -228,8 +228,10 @@ func (l *spendLedger) add(ctx context.Context, key, requestID string, micros int
 	case !counted:
 		return l.spent[key], nil
 	default:
-		l.spent[key] = row.Total
-		return row.Total, nil
+		if row.Total > l.spent[key] {
+			l.spent[key] = row.Total
+		}
+		return l.spent[key], nil
 	}
 }
 
@@ -262,8 +264,9 @@ func spendGuardBlocked(auth *Auth, model string) bool {
 func SpendGuardBlocked(auth *Auth) bool { return spendGuardBlocked(auth, "") }
 
 // spendGuardBlocksSelected applies the guard to a Home selection. Home payloads
-// can omit local attributes, so the local credential is the one checked.
-func (m *Manager) spendGuardBlocksSelected(auth *Auth) bool {
+// can omit local attributes, so the local credential is the one checked. An
+// unpriced model fails closed here exactly as it does for local selection.
+func (m *Manager) spendGuardBlocksSelected(auth *Auth, model string) bool {
 	if m == nil || auth == nil {
 		return false
 	}
@@ -273,7 +276,7 @@ func (m *Manager) spendGuardBlocksSelected(auth *Auth) bool {
 	if local != nil {
 		auth = local
 	}
-	return spendGuardBlocked(auth, "")
+	return spendGuardBlocked(auth, model)
 }
 
 // SpendGuardUsagePluginName is the name to register the metering plugin under.

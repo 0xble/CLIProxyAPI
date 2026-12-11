@@ -274,7 +274,7 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 			return nil, err
 		}
 		auth := selection.CloneAuth()
-		if !m.spendGuardBlocksSelected(auth) {
+		if !m.spendGuardBlocksSelected(auth, model) {
 			return selection, nil
 		}
 		authID := ""

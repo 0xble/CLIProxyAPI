@@ -293,7 +293,7 @@ func TestSpendGuardMetersWebSearchCalls(t *testing.T) {
 func TestSpendGuardBlocksBoundConnectionsAndHomeSelections(t *testing.T) {
 	key := spendGuardTestAuth(t.Name(), "100")
 	m := spendGuardTestManager(t, key)
-	if SpendGuardBlocked(key) || m.spendGuardBlocksSelected(key) {
+	if SpendGuardBlocked(key) || m.spendGuardBlocksSelected(key, spendGuardTestModel) {
 		t.Fatal("a fresh key must not be blocked")
 	}
 	spendGuardTestMeter(m, key.ID, "r1", spendGuardTestModel, 2_000_000) // $80, past the $75 line
@@ -302,7 +302,18 @@ func TestSpendGuardBlocksBoundConnectionsAndHomeSelections(t *testing.T) {
 	}
 	// Home payloads can omit attributes: the local credential decides.
 	stripped := &Auth{ID: key.ID, Provider: "codex"}
-	if !m.spendGuardBlocksSelected(stripped) {
+	if !m.spendGuardBlocksSelected(stripped, spendGuardTestModel) {
 		t.Fatal("a Home selection without attributes must be judged by the local credential")
+	}
+}
+
+func TestSpendGuardBlocksHomeSelectionForUnpricedModel(t *testing.T) {
+	key := spendGuardTestAuth(t.Name(), "100")
+	m := spendGuardTestManager(t, key)
+	if m.spendGuardBlocksSelected(key, spendGuardTestModel) {
+		t.Fatal("a fresh key must serve a priced model")
+	}
+	if !m.spendGuardBlocksSelected(key, "gpt-unpriced-test-model") {
+		t.Fatal("a Home selection for an unpriced model must fail closed")
 	}
 }
