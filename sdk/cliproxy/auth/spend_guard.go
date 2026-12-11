@@ -100,6 +100,10 @@ func spendGuardTierMultiplier(tier string, now time.Time) float64 {
 	}
 }
 
+// spendGuardWebSearchUSD is the list price of one web search tool call
+// ($10 per 1,000 calls), billed on top of the tokens.
+const spendGuardWebSearchUSD = 0.01
+
 // spendGuardCostMicros prices one response in micro-dollars, rounding up. Input
 // tokens include the cached and cache-write tokens, as OpenAI reports them.
 func spendGuardCostMicros(price modelPrice, detail coreusage.Detail, now time.Time) int64 {
@@ -123,6 +127,9 @@ func spendGuardCostMicros(price modelPrice, detail coreusage.Detail, now time.Ti
 		perMillion(long12h, price.cacheWrite30m*2*inputRate) +
 		perMillion(max(detail.OutputTokens, 0), price.output*outputRate)
 	cost *= spendGuardTierMultiplier(detail.ResponseServiceTier, now)
+	if detail.WebSearchRequests != nil {
+		cost += float64(max(*detail.WebSearchRequests, 0)) * spendGuardWebSearchUSD
+	}
 	return int64(math.Ceil(cost * microsPerUSD))
 }
 
@@ -250,6 +257,25 @@ func spendGuardBlocked(auth *Auth, model string) bool {
 	return spent >= limit
 }
 
+// SpendGuardBlocked reports whether the guard keeps auth from taking another
+// turn on an already bound connection. It checks the budget only.
+func SpendGuardBlocked(auth *Auth) bool { return spendGuardBlocked(auth, "") }
+
+// spendGuardBlocksSelected applies the guard to a Home selection. Home payloads
+// can omit local attributes, so the local credential is the one checked.
+func (m *Manager) spendGuardBlocksSelected(auth *Auth) bool {
+	if m == nil || auth == nil {
+		return false
+	}
+	m.mu.RLock()
+	local := m.auths[strings.TrimSpace(auth.ID)]
+	m.mu.RUnlock()
+	if local != nil {
+		auth = local
+	}
+	return spendGuardBlocked(auth, "")
+}
+
 // SpendGuardUsagePluginName is the name to register the metering plugin under.
 func SpendGuardUsagePluginName() string { return spendGuardPluginName }
 
@@ -269,7 +295,9 @@ func (p *spendGuardUsagePlugin) HandleUsage(ctx context.Context, record coreusag
 }
 
 func (m *Manager) meterSpendGuard(ctx context.Context, record coreusage.Record, now time.Time) {
-	if record.Failed || strings.TrimSpace(record.AuthID) == "" {
+	// A failed response can still carry usage OpenAI bills, so it is metered
+	// like any other. One with no usage prices to zero and adds nothing.
+	if strings.TrimSpace(record.AuthID) == "" {
 		return
 	}
 	auth, ok := m.GetByID(record.AuthID)

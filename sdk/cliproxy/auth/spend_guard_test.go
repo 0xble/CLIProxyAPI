@@ -255,3 +255,54 @@ func TestSpendGuardParkedKeyIsNotPicked(t *testing.T) {
 		}
 	}
 }
+
+func TestSpendGuardMetersFailedResponsesThatCarryUsage(t *testing.T) {
+	key := spendGuardTestAuth(t.Name(), "100")
+	m := spendGuardTestManager(t, key)
+	m.meterSpendGuard(context.Background(), coreusage.Record{
+		AuthID:        key.ID,
+		RequestID:     "failed-1",
+		Model:         spendGuardTestModel,
+		ResponseModel: spendGuardTestModel,
+		Failed:        true,
+		Detail:        coreusage.Detail{OutputTokens: 1_000_000},
+	}, time.Now())
+	if spent := spendGuardTestSpent(t, m, key.ID); spent != spendGuardTestPerMega {
+		t.Fatalf("a failed response that carried usage metered $%v, want $%v", spent, spendGuardTestPerMega)
+	}
+	m.meterSpendGuard(context.Background(), coreusage.Record{
+		AuthID: key.ID, RequestID: "failed-2", Model: spendGuardTestModel, Failed: true,
+	}, time.Now())
+	if spent := spendGuardTestSpent(t, m, key.ID); spent != spendGuardTestPerMega {
+		t.Fatalf("a failed response with no usage changed spend to $%v", spent)
+	}
+}
+
+func TestSpendGuardMetersWebSearchCalls(t *testing.T) {
+	price, ok := spendGuardPrice(spendGuardTestModel)
+	if !ok {
+		t.Fatal("test model must be priced")
+	}
+	calls := int64(100)
+	got := spendGuardCostMicros(price, coreusage.Detail{WebSearchRequests: &calls}, time.Now())
+	if want := int64(1_000_000); got != want {
+		t.Fatalf("100 web searches cost %d micros, want %d", got, want)
+	}
+}
+
+func TestSpendGuardBlocksBoundConnectionsAndHomeSelections(t *testing.T) {
+	key := spendGuardTestAuth(t.Name(), "100")
+	m := spendGuardTestManager(t, key)
+	if SpendGuardBlocked(key) || m.spendGuardBlocksSelected(key) {
+		t.Fatal("a fresh key must not be blocked")
+	}
+	spendGuardTestMeter(m, key.ID, "r1", spendGuardTestModel, 2_000_000) // $80, past the $75 line
+	if !SpendGuardBlocked(key) {
+		t.Fatal("a parked key must be refused further turns on a bound websocket")
+	}
+	// Home payloads can omit attributes: the local credential decides.
+	stripped := &Auth{ID: key.ID, Provider: "codex"}
+	if !m.spendGuardBlocksSelected(stripped) {
+		t.Fatal("a Home selection without attributes must be judged by the local credential")
+	}
+}

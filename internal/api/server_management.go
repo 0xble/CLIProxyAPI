@@ -83,7 +83,6 @@ func (s *Server) registerManagementRoutes() {
 
 		mgmt.GET("/quota/providers", s.mgmt.GetQuotaProviders)
 		mgmt.GET("/quota/pools", s.mgmt.GetQuotaPools)
-		mgmt.GET("/quota/spend-guard", s.mgmt.GetSpendGuard)
 		mgmt.POST("/quota/fetch", s.mgmt.FetchCredentialQuota)
 		mgmt.POST("/quota/reset", s.mgmt.ResetCredentialQuota)
 
