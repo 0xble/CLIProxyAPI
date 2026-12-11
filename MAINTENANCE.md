@@ -12,7 +12,19 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Retire when upstream ships an equivalent per-key spend cap. Re-check each upstream merge for `codex-api-key` budget fields.
 - Add a `spendGuardPrices` row when a new model is first routed to a metered key. Rates come from developers.openai.com/api/docs/pricing.
 
-## Current candidate: v8.1.15
+## Current candidate: v8.1.20
+
+Upstream `v8.1.20` (`8aaf875c`) is merged over fork main `b1db07dd5` (v8.1.15 plus CPA-001 through CPA-012, quota-aware routing, the weekly background reserve and the gate-flake fixes of #78). The merge supersedes the `v8.1.17` draft (#73) and carries upstream v8.1.16 through v8.1.20.
+
+- `sdk/cliproxy/auth/conductor_selection.go`: kept both. `authSelectionEligibility` carries the fork's `includedOnly` and `speedTier` flags beside upstream's `requireImageGeneration` and `globalImageGenDisabledAll`.
+- `sdk/cliproxy/auth/selector.go`: kept both. The fork's legacy-reserve exclusion (`isLegacyReserveExcludedForRequest`) stays ahead of upstream's new auth-level force-cooldown and credential-retry blocks in `isAuthBlockedByQuotaOrAuthForModelForRequest`. Neither check subsumes the other.
+- `sdk/cliproxy/auth/conductor_cooldown.go`: took upstream's refactor, which moves projection into `projectAuthModels`, and kept the state-only guard. A `stateOnly` result applies credential state but never fires `hook.OnResult`, so a canceled-stream cooldown is not counted as a request result. This is the same resolution as the unmerged v8.1.17 draft (`f236dc2d3`), re-applied because the refactor relocated the call site.
+- `internal/util/nocopy_invariant_test.go`: took upstream's wording for `claude_credential_identity.go` and kept the audited entry for `helps/antigravity_agent_envelope.go` (1 local SHA-256 to UUID array copy, no payload byte rewritten).
+- Gate flakes (#78, test-only, merged before this sync): `TestAdvertiserAndBrowser_Integration` used a fixed instance name that collided across concurrent runs and sent its host query once over lossy mDNS, so it now uses a unique instance and retransmits. The AI Studio `stream_end` cancel-after-error case canceled the client before the conductor read the terminal error chunk, and upstream deliberately drops a post-cancel read, so the test now waits for the recorded failure, then cancels, and asserts exactly 1 uncooled failure.
+
+Re-check: no CPA patch is equivalent in v8.1.16 through v8.1.20, so the active patches remain.
+
+## Prior candidate: v8.1.15
 
 Upstream releases `v8.1.11` (`52532d8f`), `v8.1.12` (`1c0d1cd5`), `v8.1.13` (`2609fdf2`), `v8.1.14` (`c5e4a6d6`) and `v8.1.15` (`720de54a`) are merged over fork main `8c5c34f3a` (v8.1.10 plus CPA-001 and the quota-aware bind scoring from #68) as 5 sequential merge commits, so `git describe` stays on the newest upstream tag. v8.1.12 moves the Antigravity Hub client fallback to 2.37.0.
 

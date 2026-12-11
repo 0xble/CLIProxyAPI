@@ -1,6 +1,6 @@
 module github.com/router-for-me/CLIProxyAPI/v8/examples/plugin/claude-web-search-router/go
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/MoeForge/moego v0.1.0-alpha.5
@@ -10,7 +10,8 @@ require (
 
 require (
 	github.com/sirupsen/logrus v1.9.3 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )
 
 replace github.com/router-for-me/CLIProxyAPI/v8 => ../../../..
