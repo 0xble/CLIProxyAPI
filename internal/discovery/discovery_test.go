@@ -3,6 +3,8 @@ package discovery
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
@@ -480,10 +482,30 @@ func mustBuildTXTRecords(t *testing.T, opts TXTOptions) []string {
 	return records
 }
 
+// TestAdvertiserAndBrowser_Integration advertises over real multicast, so the
+// instance name must be unique per run. A fixed name collides with any other
+// run on the same LAN (parallel gates, other agent sessions), which makes the
+// advertiser rename its host and fails the discovery assertions.
 func TestAdvertiserAndBrowser_Integration(t *testing.T) {
+	runLiveAdvertiseBrowse(t)
+}
+
+func uniqueLiveInstanceName(t *testing.T) string {
+	t.Helper()
+	var raw [4]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		t.Fatalf("read random instance suffix: %v", err)
+	}
+	return "CPA-LiveTest-" + hex.EncodeToString(raw[:])
+}
+
+func runLiveAdvertiseBrowse(t *testing.T) {
+	t.Helper()
+	instance := uniqueLiveInstanceName(t)
+	wantHost := strings.ToLower(instance) + "." + DefaultDomain
 	ifaces, _ := FilterInterfaces(nil, nil)
 	spec := ServiceSpec{
-		InstanceName: "CPA-LiveTest-42",
+		InstanceName: instance,
 		ServiceType:  DefaultServiceType,
 		Domain:       DefaultDomain,
 		Port:         54321,
@@ -519,7 +541,7 @@ func TestAdvertiserAndBrowser_Integration(t *testing.T) {
 
 	found := false
 	for _, res := range results {
-		if res.InstanceName == "CPA-LiveTest-42" {
+		if res.InstanceName == instance {
 			found = true
 			if res.Port != 54321 {
 				t.Errorf("expected port 54321, got %d", res.Port)
@@ -531,18 +553,18 @@ func TestAdvertiserAndBrowser_Integration(t *testing.T) {
 			if strings.EqualFold(res.Host, osHost) {
 				t.Errorf("expected proxy-specific host instead of OS host %q, got %q", osHost, res.Host)
 			}
-			if res.Host != "cpa-livetest-42.local." {
-				t.Errorf("expected advertised host cpa-livetest-42.local., got %q", res.Host)
+			if res.Host != wantHost {
+				t.Errorf("expected advertised host %q, got %q", wantHost, res.Host)
 			}
 			break
 		}
 	}
 
 	if !found {
-		t.Fatalf("advertised instance CPA-LiveTest-42 was not discovered")
+		t.Fatalf("advertised instance %s was not discovered", instance)
 	}
 
-	if errDirect := verifyDirectHostQueryAndGoodbye(t, ifaces, "cpa-livetest-42.local.", adv.Stop); errDirect != nil {
+	if errDirect := verifyDirectHostQueryAndGoodbye(t, ifaces, wantHost, adv.Stop); errDirect != nil {
 		t.Fatalf("direct host query / goodbye verification failed: %v", errDirect)
 	}
 }
@@ -580,21 +602,31 @@ func verifyDirectHostQueryAndGoodbye(t *testing.T, ifaces []net.Interface, hostF
 		}
 	}()
 	pConn := ipv4.NewPacketConn(uConn)
-	for i := range ifaces {
-		_ = pConn.SetMulticastInterface(&ifaces[i])
-		_, _ = pConn.WriteTo(queryBytes, nil, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+	sendQuery := func() {
+		for i := range ifaces {
+			_ = pConn.SetMulticastInterface(&ifaces[i])
+			_, _ = pConn.WriteTo(queryBytes, nil, &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+		}
 	}
 
-	_ = uConn.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+	// mDNS is lossy UDP multicast and real queriers retransmit (RFC 6762
+	// section 5.2), so resend the query until a response arrives or the
+	// overall deadline passes. A single unretried query drops on a busy host.
 	buf := make([]byte, 4096)
 	gotDirectAddr := false
-	for !gotDirectAddr {
-		n, _, errRead := uConn.ReadFromUDP(buf)
-		if errRead != nil {
-			break
-		}
-		if hasHostAddressRecord(buf[:n], hostFQDN, false) {
-			gotDirectAddr = true
+	overall := time.Now().Add(5 * time.Second)
+	for !gotDirectAddr && time.Now().Before(overall) {
+		sendQuery()
+		attemptEnd := time.Now().Add(500 * time.Millisecond)
+		_ = uConn.SetReadDeadline(attemptEnd)
+		for !gotDirectAddr {
+			n, _, errRead := uConn.ReadFromUDP(buf)
+			if errRead != nil {
+				break
+			}
+			if hasHostAddressRecord(buf[:n], hostFQDN, false) {
+				gotDirectAddr = true
+			}
 		}
 	}
 	if !gotDirectAddr {

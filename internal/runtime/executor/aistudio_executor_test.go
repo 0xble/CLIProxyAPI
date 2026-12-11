@@ -792,16 +792,32 @@ func TestAIStudioExecutorClaudeMalformedFunctionCallCancelAfterErrorRecordsCondu
 				t.Fatalf("manager.ExecuteStream() error = %v", errStream)
 			}
 			var cancelOnce sync.Once
+			// The executor queues the error event and the terminal error chunk
+			// back to back, and the conductor records the failure only when it
+			// reads that chunk. Cancelling as soon as the event is visible races
+			// the two: if the cancellation wins, the conductor discards the
+			// chunk and no failure result exists, which the product does not
+			// promise. Wait for the recorded result first so the cancellation
+			// lands after the error but before the chunk reaches this client.
+			var recordedResults <-chan cliproxyauth.Result = resultHook.results
 			for chunk := range streamRes.Chunks {
 				if strings.Contains(string(chunk.Payload), "event: error") {
 					cancelOnce.Do(func() {
+						replay := make(chan cliproxyauth.Result, 1)
+						select {
+						case recorded := <-resultHook.results:
+							replay <- recorded
+						case <-time.After(30 * time.Second):
+							t.Error("timed out waiting for conductor to record the error before cancelling")
+						}
+						recordedResults = replay
 						cancel()
 						close(canceled)
 					})
 				}
 			}
 			assertMalformedFunctionCallFailedUsage(t, capture.records)
-			assertMalformedFunctionCallConductorResultUncooled(t, manager, auth.ID, "gemini-4-argon", resultHook.results)
+			assertMalformedFunctionCallConductorResultUncooled(t, manager, auth.ID, "gemini-4-argon", recordedResults)
 			if errClient := <-clientDone; errClient != nil {
 				t.Fatal(errClient)
 			}
