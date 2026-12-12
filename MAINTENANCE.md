@@ -12,7 +12,13 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Retire when upstream ships an equivalent per-key spend cap. Re-check each upstream merge for `codex-api-key` budget fields.
 - Add a `spendGuardPrices` row when a new model is first routed to a metered key. Rates come from developers.openai.com/api/docs/pricing.
 
-## Current candidate: v8.1.20
+## Current candidate: v8.1.22
+
+Upstream `v8.1.22` (`f54522960`) is merged over fork main `fc09f96f8` (v8.1.20 plus the x/net bump of #80 and the Codex API-key spend guard of #81). It carries upstream v8.1.21 and v8.1.22. The merge applied with no conflicts, and CPA-001 through CPA-014 are carried unchanged.
+
+- `internal/registry/models/codex_client_models.json`: the fork removes `audio` from the embedded `gpt-5.5` `input_modalities`. Upstream fixed this in `5fec95cf4` (issue #8036: the ChatGPT backend rejects audio input) and added `TestEmbeddedCodexClientModelsCatalogOmitsAudioForGPT62SolAndGPT55`. Upstream's later catalog regeneration (`ffe3be244`, GPT-6.3-Astra) re-added `audio` to `gpt-5.5`, so released v8.1.22 fails its own test on an untouched checkout. Served catalogs already drop audio through `filterCodexInputModalities`, so this restores the embedded data to what that fix and test require. The test stays unchanged. Retire this edit when a released upstream tag passes that test with its own catalog. `gpt-6.3-astra` also carries `audio` but is not covered by the test and is not in the served model list.
+
+## Prior candidate: v8.1.20
 
 Upstream `v8.1.20` (`8aaf875c`) is merged over fork main `b1db07dd5` (v8.1.15 plus CPA-001 through CPA-012, quota-aware routing, the weekly background reserve and the gate-flake fixes of #78). The merge supersedes the `v8.1.17` draft (#73) and carries upstream v8.1.16 through v8.1.20.
 
