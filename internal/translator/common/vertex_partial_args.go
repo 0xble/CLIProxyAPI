@@ -295,6 +295,17 @@ func (a *VertexPartialArgsAssembler) pushPartialArg(item ojson.Result) {
 		rawPath = item.Get("json_path").String()
 	}
 
+	var segments []pathSegment
+	appendElement := strings.HasSuffix(rawPath, "[]")
+	if hasPathField {
+		var okPath bool
+		segments, okPath = parseVertexJSONPath(strings.TrimSuffix(rawPath, "[]"))
+		if !okPath || (appendElement && (len(segments) == 0 || len(segments) >= maxVertexPartialArgsDepth)) {
+			a.setError(fmt.Errorf("invalid vertex partialArgs jsonPath: %q", rawPath))
+			return
+		}
+	}
+
 	innerWillContinue := item.Get("willContinue").Bool() || item.Get("will_continue").Bool()
 
 	strRes := item.Get("stringValue")
@@ -320,23 +331,25 @@ func (a *VertexPartialArgsAssembler) pushPartialArg(item ojson.Result) {
 	hasNull := nullRes.Exists() && !hasString && !hasNumber && !hasBool
 	hasAnyValue := hasString || hasNumber || hasBool || hasNull
 
-	var segments []pathSegment
-	if hasPathField {
-		path := strings.TrimSpace(rawPath)
-		// Vertex uses a valueless trailing [] as an array-end marker, not a selector.
-		arrayEnd := !strRes.Exists() && !numRes.Exists() && !boolRes.Exists() && !nullRes.Exists() && !innerWillContinue && strings.HasSuffix(path, "[]")
-		if arrayEnd {
-			path = strings.TrimSuffix(path, "[]")
+	// Vertex uses a trailing [] for appends and as a valueless array terminator.
+	// An unfinished string still belongs to the last element, not a new slot.
+	if appendElement {
+		idx := 0
+		if array := a.findNode(segments); array != nil {
+			if array.kind != vertexNodeArray {
+				a.setError(fmt.Errorf("expected array at %q", rawPath))
+				return
+			}
+			idx = array.maxIdx + 1
+			if last := array.elements[array.maxIdx]; last != nil && last.stringOpen {
+				idx = array.maxIdx
+			}
 		}
-		var okPath bool
-		segments, okPath = parseVertexJSONPath(path)
-		if !okPath || arrayEnd && path == "" {
-			a.setError(fmt.Errorf("invalid vertex partialArgs jsonPath: %q", rawPath))
+		if idx > maxVertexPartialArgsArrayIndex && (hasAnyValue || innerWillContinue) {
+			a.setError(fmt.Errorf("vertex partialArgs array index limit exceeded at %q", rawPath))
 			return
 		}
-		if arrayEnd {
-			return
-		}
+		segments = append(segments, pathSegment{kind: segmentArrayIndex, index: idx})
 	}
 
 	// Valueless end marker (e.g. {"jsonPath":"$.city"} or {"jsonPath":"$.city","willContinue":false}).
