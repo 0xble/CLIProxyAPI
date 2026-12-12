@@ -363,7 +363,16 @@ This fork supplies the local gateway build from fork `main` and tracks upstream 
 - Verification: `TestCodexCreditGuard*` and `TestCodexSpeedTierRequested*` in `sdk/cliproxy/auth/codex_credit_guard_test.go` cover fresh, stale, missing, exhausted, allowlisted, API-key, mixed-provider, Home, and refusal paths. `TestCodexCreditGuardRefuses*` in `internal/runtime/executor/codex_credit_guard_send_test.go` covers payload overrides, request normalizers, and Interactions tiers at send. The config remains disabled by default and must be enabled only with a verified account allowlist.
 - Retirement condition: retire when upstream provides equivalent plan-only admission and per-account credit controls that pass the same no-spill regressions.
 
-Use stable IDs `CPA-014` and onward for future logical patches.
+### CPA-015 — hold requests through a short Codex overload cooldown
+
+- Required behavior: an upstream Codex `server_is_overloaded` (502/503) cools the credential locally for up to 30s (`codexOverloadCooldownCap`). When a new request finds no credential only because of such cooldowns, and the earliest recovery is at most 20s away (`codexOverloadHoldCap`), `pickNextMixedWithLazyDiscovery` waits for that deadline (plus up to 2s of jitter) and picks once more instead of returning an immediate local `503 auth_unavailable`. The hold applies only before the request's first attempt, in `Execute`, `ExecuteCount` and `ExecuteStream`, and ends early when the client cancels. Quota, force-cooldown, other 5xx causes, longer cooldowns and Home mode keep the immediate refusal.
+- Why: with 1 to 2 Codex candidates per model under tier-locked affinity, one upstream overload made every request in the next 30s fail locally in under 100 ms. Over 12-10 19:00 to 12-11 06:19, 1,792 of 1,794 `auth unavailable` warnings fell within 35s of an upstream overload.
+- Tradeoff: a held request adds up to about 22s of latency, and requests that wake together can re-hit an upstream that is still overloaded, which cools the credential again.
+- Source surfaces: `codexOverloadHold` and the cap constants in `sdk/cliproxy/auth/conductor_cooldown.go`; the wrapper in `sdk/cliproxy/auth/conductor_execution.go`.
+- Durable regressions: `TestExecuteHoldsRequestThroughShortCodexOverloadCooldown`, `TestExecuteDoesNotHoldLongCodexOverloadCooldown`, `TestExecuteDoesNotHoldNonOverloadCooldown` and `TestExecuteHoldReleasesOnClientCancel` in `sdk/cliproxy/auth/conductor_codex_overload_hold_test.go`.
+- Retirement condition: retire when released upstream waits out or retries a short per-credential cooldown before refusing, and the regressions above pass against it.
+
+Use stable IDs `CPA-015` and onward for future logical patches.
 Upstream maintenance-contract issue/PR associations: none found when checked 2026-09-13.
 Retain this contract while maintaining the fork. Retire behavioral patches only after a released upstream implementation passes their complete regression contract.
 

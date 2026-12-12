@@ -145,6 +145,31 @@ func recoverableFailureRetryAfterWithHint(now time.Time, retryAfter *time.Durati
 
 const codexOverloadCooldownCap = 30 * time.Second
 
+// codexOverloadHoldCap bounds how long one request waits out a local Codex overload cooldown
+// instead of failing at once with a local 503. Longer remaining cooldowns fail fast as before.
+const codexOverloadHoldCap = 20 * time.Second
+
+// codexOverloadHoldMargin keeps the re-pick just past the cooldown deadline.
+const codexOverloadHoldMargin = 100 * time.Millisecond
+
+// codexOverloadHold reports how long to hold a request that found no credential because the
+// only blockers are a local cooldown set by an upstream Codex server_is_overloaded. One upstream
+// overload otherwise becomes a burst of immediate local 503s for every request until it expires.
+// Other causes (quota, auth, force cooldown) and long remaining cooldowns return false.
+func codexOverloadHold(err error) (time.Duration, bool) {
+	var unavailable *authUnavailableError
+	if !errors.As(err, &unavailable) || unavailable == nil || unavailable.cause == nil {
+		return 0, false
+	}
+	if unavailable.retryAfter <= 0 || unavailable.retryAfter > codexOverloadHoldCap {
+		return 0, false
+	}
+	if !strings.Contains(unavailable.cause.Error(), "server_is_overloaded") {
+		return 0, false
+	}
+	return unavailable.retryAfter + codexOverloadHoldMargin, true
+}
+
 // Keep the original Retry-After on the upstream error; cap only CPA's local
 // cooldown for the explicit Codex overload signal, not rate limits or generic 5xx.
 func upstreamFailureRetryAfter(auth *Auth, err *Error, now time.Time, retryAfter *time.Duration, disableCooling bool) time.Time {
