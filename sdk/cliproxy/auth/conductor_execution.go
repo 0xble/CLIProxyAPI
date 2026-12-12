@@ -1877,7 +1877,26 @@ func unwrapBootstrapSyncError(err error) error {
 	return nil
 }
 
+// pickNextMixedWithLazyDiscovery picks a credential. When the pool is empty only because
+// every candidate is inside a short local cooldown from an upstream Codex overload, it holds
+// the request for the remaining cooldown once, then picks again (see codexOverloadHold).
 func (m *Manager) pickNextMixedWithLazyDiscovery(ctx context.Context, providers []string, routeModel string, pickOpts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
+	auth, executor, provider, errPick := m.pickNextMixedWithLazyDiscoveryOnce(ctx, providers, routeModel, pickOpts, tried)
+	if errPick == nil || len(tried) > 0 || m.HomeEnabled() || ctx == nil || ctx.Err() != nil {
+		return auth, executor, provider, errPick
+	}
+	hold, ok := codexOverloadHold(errPick)
+	if !ok {
+		return auth, executor, provider, errPick
+	}
+	logEntryWithRequestID(ctx).Infof("auth unavailable only from a Codex overload cooldown, holding request | model=%s wait=%s", routeModel, hold.Round(time.Millisecond))
+	if errWait := waitForCooldown(ctx, hold, codexOverloadHoldCap+cooldownWaitJitterCap); errWait != nil {
+		return nil, nil, "", errWait
+	}
+	return m.pickNextMixedWithLazyDiscoveryOnce(ctx, providers, routeModel, pickOpts, tried)
+}
+
+func (m *Manager) pickNextMixedWithLazyDiscoveryOnce(ctx context.Context, providers []string, routeModel string, pickOpts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
 	if committedID := committedAntigravityCredentialID(ctx); committedID != "" {
 		if pinned := pinnedAuthIDFromMetadata(pickOpts.Metadata); pinned != "" && pinned != committedID {
 			return nil, nil, "", antigravityCredentialReplayError()
