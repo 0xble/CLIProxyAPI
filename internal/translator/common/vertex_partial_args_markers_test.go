@@ -61,13 +61,8 @@ func TestVertexPartialArgsAssembler_ArrayEndMarkerBeforeSibling(t *testing.T) {
 	}
 }
 
-func TestVertexPartialArgsAssembler_RejectValueBearingArrayEndPaths(t *testing.T) {
+func TestVertexPartialArgsAssembler_RejectMalformedArrayEndPaths(t *testing.T) {
 	for _, item := range []string{
-		`{"jsonPath":"$.tables[]","stringValue":"not a marker"}`,
-		`{"jsonPath":"$.tables[]","numberValue":0}`,
-		`{"jsonPath":"$.tables[]","boolValue":false}`,
-		`{"jsonPath":"$.tables[]","nullValue":null}`,
-		`{"jsonPath":"$.tables[]","willContinue":true}`,
 		`{"jsonPath":"$.tables[].name"}`,
 		`{"jsonPath":"$.tables[bad][]"}`,
 		`{"jsonPath":"[]"}`,

@@ -97,7 +97,7 @@ func TestGeminiApplyPatchPartialArgsCrossKeyEvidenceConflict(t *testing.T) {
 						}
 						state := param.(*geminiToResponsesState)
 						patchEvidence, ordinaryEvidence := state.FunctionEvidence["part:2"], state.FunctionEvidence["part:3"]
-						if patchEvidence == nil || patchEvidence.PatchCall == nil || patchMode == "partial" && patchEvidence.PatchCall != state.ActiveStreamingPatch {
+						if patchEvidence == nil || patchEvidence.PatchCall == nil || patchMode == "partial" && (len(state.StreamingFunctions) != 1 || patchEvidence.PatchCall != state.StreamingFunctions[0].patch) {
 							t.Fatal("patch state was not linked to its call provenance")
 						}
 						index, id := 3, "patch"
