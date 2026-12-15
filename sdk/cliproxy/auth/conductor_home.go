@@ -328,6 +328,9 @@ func isSessionAffinityRetryError(err error) bool {
 }
 
 func shouldReturnLastErrorOnPickFailure(homeMode bool, lastErr error, errPick error) bool {
+	if lastErr != nil && isKanbanFloorDefer(errPick) {
+		return true
+	}
 	if lastErr == nil || errors.Is(errPick, context.Canceled) || errors.Is(errPick, context.DeadlineExceeded) || isRequestStopError(errPick) || isSessionAffinityRetryError(errPick) {
 		return false
 	}

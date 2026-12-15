@@ -560,6 +560,9 @@ type claudeErrorDetail struct {
 
 type claudeErrorDetails struct {
 	ErrorCode string `json:"error_code"`
+	// Retryable is set only for typed pre-send stops, such as a quota or traffic
+	// defer, so a client can checkpoint without parsing the message.
+	Retryable *bool `json:"retryable,omitempty"`
 }
 
 type claudeErrorResponse struct {
@@ -611,6 +614,8 @@ func (h *ClaudeCodeAPIHandler) toClaudeErrorWithRetryAfter(msg *interfaces.Error
 	}
 	if clienterror.IsClaudeThreadNotFound(status, errors.New(errText)) {
 		response.Error.Details = &claudeErrorDetails{ErrorCode: "thread_not_found"}
+	} else if details := claudePreSendDetails(msg); details != nil {
+		response.Error.Details = details
 	}
 	return response
 }
@@ -678,6 +683,23 @@ func (h *ClaudeCodeAPIHandler) WriteErrorResponse(c *gin.Context, msg *interface
 	}
 	c.Status(status)
 	_, _ = c.Writer.Write(body)
+}
+
+// claudePreSendDetails carries a typed pre-send stop's code and retryability,
+// matching the OpenAI-shaped body other handlers render for the same errors.
+func claudePreSendDetails(msg *interfaces.ErrorMessage) *claudeErrorDetails {
+	if msg == nil || msg.Error == nil {
+		return nil
+	}
+	var typed interface {
+		ErrorCode() string
+		PreSendDefer() bool
+	}
+	if !errors.As(msg.Error, &typed) || typed == nil || typed.ErrorCode() == "" {
+		return nil
+	}
+	retryable := typed.PreSendDefer()
+	return &claudeErrorDetails{ErrorCode: typed.ErrorCode(), Retryable: &retryable}
 }
 
 func claudeErrorText(err error) string {

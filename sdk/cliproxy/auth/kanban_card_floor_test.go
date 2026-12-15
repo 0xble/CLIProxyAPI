@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -521,5 +522,71 @@ func TestKanbanCardFloorHomeDispatchFailureKeepsItsError(t *testing.T) {
 	_, err := m.pickHomeDispatchSelection(ctx, floorModel, executor.Options{})
 	if c, ok := err.(interface{ ErrorCode() string }); err == nil || (ok && c.ErrorCode() == "quota_floor") {
 		t.Fatalf("Home failure after a floored pick = %v, want its own error", err)
+	}
+}
+
+type floorUpstreamErr struct{}
+
+func (floorUpstreamErr) Error() string   { return "upstream overloaded" }
+func (floorUpstreamErr) StatusCode() int { return http.StatusServiceUnavailable }
+
+type floorFailingExecutor struct {
+	schedulerProviderTestExecutor
+	calls *[]string
+}
+
+func (e floorFailingExecutor) Execute(_ context.Context, a *Auth, _ executor.Request, _ executor.Options) (executor.Response, error) {
+	*e.calls = append(*e.calls, a.ID)
+	return executor.Response{}, floorUpstreamErr{}
+}
+
+func TestKanbanCardFloorKeepsTheUpstreamErrorAfterASentAttempt(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	m := newFloorManager(t, policy, floorAuth("ok", now, "0.10", "0.10", 72*time.Hour),
+		floorAuth("low", now, "0.70", "0.10", 72*time.Hour))
+	var calls []string
+	m.RegisterExecutor(floorFailingExecutor{schedulerProviderTestExecutor{provider: "claude"}, &calls})
+	_, err := m.Execute(context.Background(), []string{"claude"}, executor.Request{Model: floorModel},
+		executor.Options{Headers: cardHeaders("t_card")})
+	if len(calls) != 1 || calls[0] != "ok" {
+		t.Fatalf("attempted %v, want only the eligible credential", calls)
+	}
+	if c, ok := err.(interface{ ErrorCode() string }); ok && c.ErrorCode() == "quota_floor" {
+		t.Fatalf("a sent request was reported as deferred before send: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "upstream overloaded") {
+		t.Fatalf("err = %v, want the upstream failure", err)
+	}
+}
+
+func TestKanbanCardFloorPolicyCacheNeverHoldsAFailure(t *testing.T) {
+	path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_percent: lots\n")
+	if _, err := loadKanbanFloorPolicy(path); err == nil {
+		t.Fatal("malformed policy accepted")
+	}
+	info, _ := os.Stat(path)
+	// Repair the file while keeping its size and modification time.
+	if err := os.WriteFile(path, []byte("kanban:\n  launch_check:\n    reserve_percent: 35.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.Stat(path); got.Size() != info.Size() {
+		t.Fatalf("fixture sizes differ: %d vs %d", got.Size(), info.Size())
+	}
+	if _, err := loadKanbanFloorPolicy(path); err != nil {
+		t.Fatalf("repaired policy still failing from the cache: %v", err)
+	}
+	// A permission-only change invalidates a cached good read.
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(path, 0o600) }()
+	if os.Getuid() != 0 {
+		if _, err := loadKanbanFloorPolicy(path); err == nil {
+			t.Fatal("revoked policy still served from the cache")
+		}
 	}
 }

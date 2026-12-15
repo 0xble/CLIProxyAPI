@@ -1031,3 +1031,35 @@ func TestClaudeErrorNormalizesGoogleTokenExceededToPromptIsTooLong(t *testing.T)
 		}
 	})
 }
+
+type claudePreSendStop struct{ retryable bool }
+
+func (e claudePreSendStop) Error() string      { return "request deferred before send: quota_floor" }
+func (e claudePreSendStop) ErrorCode() string  { return "quota_floor" }
+func (e claudePreSendStop) PreSendDefer() bool { return e.retryable }
+func (e claudePreSendStop) StatusCode() int    { return http.StatusServiceUnavailable }
+
+func TestClaudeErrorCarriesTypedPreSendStop(t *testing.T) {
+	h := &ClaudeCodeAPIHandler{}
+	for _, retryable := range []bool{true, false} {
+		msg := &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: claudePreSendStop{retryable}}
+		got := h.toClaudeError(msg)
+		if got.Error.Details == nil || got.Error.Details.ErrorCode != "quota_floor" ||
+			got.Error.Details.Retryable == nil || *got.Error.Details.Retryable != retryable {
+			t.Fatalf("retryable=%v: details = %+v, want quota_floor with retryable", retryable, got.Error.Details)
+		}
+	}
+	// A plain error keeps the untyped body.
+	plain := h.toClaudeError(&interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: errors.New("down")})
+	if plain.Error.Details != nil {
+		t.Fatalf("plain error gained details: %+v", plain.Error.Details)
+	}
+	// Non-streaming: the written body carries the same code.
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	h.WriteErrorResponse(c, &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: claudePreSendStop{true}})
+	if body := recorder.Body.String(); !strings.Contains(body, `"error_code":"quota_floor"`) || !strings.Contains(body, `"retryable":true`) {
+		t.Fatalf("body = %s", body)
+	}
+}

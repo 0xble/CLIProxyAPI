@@ -583,6 +583,9 @@ type quotaDeferredError struct {
 	code        string
 	retryAfter  time.Duration
 	executionID string
+	// kanbanFloor marks the Kanban card floor's defer, which applies only before
+	// any business attempt of the request has been sent.
+	kanbanFloor bool
 }
 
 func (e *quotaDeferredError) Error() string {

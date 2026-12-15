@@ -8,12 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -61,12 +61,13 @@ func defaultKanbanFloorPolicy() kanbanFloorPolicy {
 }
 
 type kanbanFloorSource struct {
-	mu      sync.Mutex
-	path    string
-	modTime time.Time
-	size    int64
-	policy  kanbanFloorPolicy
-	err     error
+	mu   sync.Mutex
+	path string
+	// info is the stat of the last successful read. The cache holds only while the
+	// same file keeps its size, modification time and mode; a failure is never cached.
+	info   os.FileInfo
+	policy kanbanFloorPolicy
+	err    error
 	// pools is the reserve-pool membership last read successfully from path. A
 	// later unreadable policy keeps excluding exactly those pools from card work.
 	pools map[string]struct{}
@@ -93,26 +94,26 @@ func loadKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.path != path {
-		c.path, c.modTime, c.size, c.policy, c.err, c.pools = path, time.Time{}, 0, kanbanFloorPolicy{}, nil, nil
+		c.path, c.info, c.policy, c.err, c.pools = path, nil, kanbanFloorPolicy{}, nil, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		c.modTime, c.size, c.err = time.Time{}, 0, err
+		c.info, c.err = nil, err
 		return c.failedPolicy(), err
 	}
-	if c.modTime.Equal(info.ModTime()) && c.size == info.Size() && (c.err != nil || c.policy.pools != nil) {
-		if c.err != nil {
-			return c.failedPolicy(), c.err
-		}
+	if c.info != nil && os.SameFile(c.info, info) && c.info.ModTime().Equal(info.ModTime()) &&
+		c.info.Size() == info.Size() && c.info.Mode() == info.Mode() {
 		return c.policy, nil
 	}
-	c.modTime, c.size = info.ModTime(), info.Size()
-	c.policy, c.err = parseKanbanFloorPolicy(path)
-	if c.err != nil {
-		log.WithError(c.err).Warn("kanban card floor: Hermes policy unreadable, card requests excluded from reserve pools")
-		return c.failedPolicy(), c.err
+	policy, errParse := parseKanbanFloorPolicy(path)
+	if errParse != nil {
+		if c.err == nil {
+			log.WithError(errParse).Warn("kanban card floor: Hermes policy unreadable, card requests excluded from reserve pools")
+		}
+		c.info, c.err = nil, errParse
+		return c.failedPolicy(), errParse
 	}
-	c.pools = c.policy.pools
+	c.info, c.policy, c.err, c.pools = info, policy, nil, policy.pools
 	return c.policy, nil
 }
 
@@ -410,7 +411,15 @@ func isHomeNoCandidateError(err error) bool {
 // Kanban worker releases its slot and resumes on fresh eligibility, a reset or a shift.
 func kanbanFloorDeferError(gate *kanbanFloorGate, model string) error {
 	log.WithFields(log.Fields{"card": gate.card, "model": model}).Info("kanban card floor: request deferred before send")
-	return &quotaDeferredError{code: "quota_floor", retryAfter: 5 * time.Minute}
+	return &quotaDeferredError{code: "quota_floor", retryAfter: 5 * time.Minute, kanbanFloor: true}
+}
+
+// isKanbanFloorDefer reports the card floor's own defer. Once a business attempt
+// has run, the request was sent: the caller keeps that attempt's real error and
+// the floored sibling simply stays unpicked.
+func isKanbanFloorDefer(err error) bool {
+	var deferred *quotaDeferredError
+	return errors.As(err, &deferred) && deferred != nil && deferred.kanbanFloor
 }
 
 // kanbanFloorDefer turns a failed pick into the typed defer only when the floor
