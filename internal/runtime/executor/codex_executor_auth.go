@@ -289,7 +289,7 @@ func (e *CodexExecutor) refreshLocked(ctx context.Context, auth *cliproxyauth.Au
 	if !needOuter && !needSIWC {
 		// A successful but unpersisted rotation (CPA-003) is retained rather than
 		// reported as a rejected grant; it is committed by the next write.
-		if !diskRotatedOuter && !diskRotatedSIWC && pendingPatch == nil && (plan.RejectedOuter || plan.RejectedSIWC) {
+		if !diskRotatedOuter && !diskRotatedSIWC && !pendingPatch.Pending() && (plan.RejectedOuter || plan.RejectedSIWC) {
 			if auth.RefreshError != nil {
 				return nil, auth.RefreshError
 			}

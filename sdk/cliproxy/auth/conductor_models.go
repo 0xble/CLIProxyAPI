@@ -661,11 +661,19 @@ func configuredModelAliasEntries(cfg *internalconfig.Config, auth *Auth) []model
 		Meta:         KeyModelSource(cfg.MetaKey, codex),
 		Vertex:       KeyModelSource(cfg.VertexCompatAPIKey, func(k *internalconfig.VertexCompatKey) []internalconfig.VertexCompatModel { return k.Models }),
 		Compatibility: func(a *Auth, key, name string) []ModelAliasEntry {
-			if entry := ResolveOpenAICompatConfig(cfg.OpenAICompatibility, a, key, name); entry != nil {
+			if entry := resolveOpenAICompatConfigForAuth(cfg, a, key, name); entry != nil {
 				return ModelAliasEntries(entry.Models)
 			}
 			return nil
 		},
+	}
+	// Apply the same source isolation as the typed resolve*APIKeyConfig
+	// helpers and the compiled alias table: a file, memory or plugin
+	// credential never inherits a config key's aliases through a shared
+	// base_url. Credentials with no recorded source keep matching.
+	if isNonConfigSourceAuth(auth) {
+		sources.Gemini, sources.Interactions, sources.Claude, sources.Codex = nil, nil, nil, nil
+		sources.XAI, sources.Meta, sources.Vertex = nil, nil, nil
 	}
 	return sources.ForAuth(auth)
 }

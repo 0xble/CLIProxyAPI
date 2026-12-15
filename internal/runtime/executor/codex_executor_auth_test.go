@@ -1821,6 +1821,49 @@ func TestCodexExecutorForceRefreshRejectedRefreshTokenWithoutDiskRotation_Issue7
 	}
 }
 
+// A no-rotation patch left by an earlier skipped refresh carries nothing to
+// commit, so it must not mask a genuinely rejected grant (CPA-003 applies only
+// to pending rotations).
+func TestCodexExecutorForceRefreshRejectedGrantWithNoRotationPatch(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	tmpDir := t.TempDir()
+	diskPath := tmpDir + "/codex-dead.json"
+	diskData := map[string]any{
+		"type":          "codex",
+		"access_token":  "revoked-access-token",
+		"refresh_token": "revoked-refresh-token",
+		"expired":       now.Add(2 * time.Hour).Format(time.RFC3339),
+	}
+	if errWrite := codexauth.WriteJSONFileAtomic(diskPath, diskData); errWrite != nil {
+		t.Fatalf("WriteJSONFileAtomic: %v", errWrite)
+	}
+
+	noRotation := codexauth.NewCredentialRefreshPatchWithDiskBaseline(diskData, diskData, diskData, false, false)
+	if noRotation.Pending() {
+		t.Fatal("no-rotation patch reports Pending() = true, want false")
+	}
+	executor := NewCodexExecutor(&config.Config{AuthDir: tmpDir})
+	auth := &cliproxyauth.Auth{
+		ID:                   "codex-dead.json",
+		FileName:             "codex-dead.json",
+		Provider:             "codex",
+		Status:               cliproxyauth.StatusError,
+		Unavailable:          true,
+		RequiresSignIn:       true,
+		RejectedAccessToken:  "revoked-access-token",
+		RejectedRefreshToken: "revoked-refresh-token",
+		StatusMessage:        "unauthorized (refresh token invalid)",
+		RefreshError:         &cliproxyauth.Error{Code: "refresh_token_reused", Message: "refresh token was already used", HTTPStatus: http.StatusUnauthorized},
+		Attributes:           map[string]string{cliproxyauth.AttributePath: diskPath, cliproxyauth.AttributeSource: diskPath},
+		Metadata:             cloneSIWCMap(diskData),
+		CodexRefreshPatch:    noRotation,
+	}
+
+	if _, errRefresh := executor.Refresh(cliproxyauth.WithForceRefresh(context.Background()), auth.Clone()); errRefresh == nil {
+		t.Fatal("forced Refresh with a no-rotation patch on a rejected grant returned nil error, want rejection")
+	}
+}
+
 type bufferedConnectClientHelloConn struct {
 	net.Conn
 	mu           sync.Mutex
