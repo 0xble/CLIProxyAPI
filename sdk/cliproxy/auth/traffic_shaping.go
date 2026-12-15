@@ -100,6 +100,8 @@ type trafficRequest struct {
 	lane clientKeyLane
 	// executionID is the Hermes execution identity, kept only for opted-in keys.
 	executionID string
+	// kanbanFloor is set for Kanban card requests while the card floor is enabled.
+	kanbanFloor *kanbanFloorGate
 }
 
 type trafficClassKey struct{}
@@ -187,7 +189,14 @@ func (m *Manager) consumeTrafficClass(ctx context.Context, opts cliproxyexecutor
 			executionID = value
 		}
 	}
+	if hasKanbanCardHeader(opts.Headers) {
+		opts.Headers = opts.Headers.Clone()
+		if card, _ := consumeKanbanCardHeader(opts.Headers); kanbanCardFromContext(ctx) == "" {
+			ctx = context.WithValue(ctx, kanbanCardKey{}, card)
+		}
+	}
 	request := &trafficRequest{background: background, classified: classified, enabled: !m.HomeEnabled(), countOnly: countOnly}
+	request.kanbanFloor = kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot())
 	request.lane = m.clientKeyLaneFor(ctx)
 	if request.lane.optedIn && executionID != "" {
 		request.executionID = executionID

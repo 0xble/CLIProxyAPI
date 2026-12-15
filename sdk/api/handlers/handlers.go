@@ -757,6 +757,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 		requestCtx = c.Request.Context()
 		parentCtx = coreauth.ConsumeTrafficClassHeader(parentCtx, c.Request.Header)
 		parentCtx = coreauth.ConsumeExecutionIDHeader(parentCtx, c.Request.Header)
+		parentCtx = coreauth.ConsumeKanbanCardHeader(parentCtx, c.Request.Header)
 	}
 
 	if requestCtx != nil {

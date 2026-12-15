@@ -406,7 +406,15 @@ This fork supplies the local gateway build from fork `main` and tracks upstream 
 - Durable regressions: `TestExecuteHoldsRequestThroughShortCodexOverloadCooldown`, `TestExecuteDoesNotHoldLongCodexOverloadCooldown`, `TestExecuteDoesNotHoldNonOverloadCooldown` and `TestExecuteHoldReleasesOnClientCancel` in `sdk/cliproxy/auth/conductor_codex_overload_hold_test.go`.
 - Retirement condition: retire when released upstream waits out or retries a short per-credential cooldown before refusing, and the regressions above pass against it.
 
-Use stable IDs `CPA-015` and onward for future logical patches.
+### CPA-016 — Kanban-only Claude reserve before send
+
+- Required behavior: when `routing.kanban-card-floor.enabled` is true, a request carrying `X-Hermes-Kanban-Card` cannot select a reserve-pool credential that would leave less than the Hermes Kanban reserve: the weekly floor (smaller in the final window before the weekly reset) and the 5-hour floor. The floors, final window, reading age limit and reserve pools come from `kanban.launch_check` in the Hermes config named by `policy-file`, re-read when that file changes, so Hermes launch admission and this check share one editable policy. A reserve-pool credential with a stale, future, missing or malformed reading of either window is excluded for card work only. The check sits in selection eligibility, so first picks, retries, fallbacks, pinned routes and session affinity all apply it. When the floor leaves no candidate, the request gets the typed `quota_floor` pre-send defer (503, retryable) that Hermes checkpoints on. The header is consumed at the handler and from SDK options and is never forwarded. An unreadable policy fails closed for reserve-pool credentials. Requests without the header, other pools and the per-credential `quota_guard` reserve are unaffected; both guards apply together.
+- Why: `background` request class also covers chat delegates and unrelated cron, so it cannot tell ticket work apart, and `quota_guard` is a per-credential reserve for every request class that is edited in auth files.
+- Source surfaces: `sdk/cliproxy/auth/kanban_card_floor.go`, the eligibility hook in `sdk/cliproxy/auth/conductor_selection.go`, header consumption in `sdk/api/handlers/handlers.go` and `consumeTrafficClass`, the defer in `pickNextMixedWithLazyDiscoveryOnce`, and `KanbanCardFloorConfig` in `internal/config/config_types.go`.
+- Durable regressions: `TestKanbanCardFloor*` and `TestKanbanCardHeaderIsConsumedAndNeverForwarded` in `sdk/cliproxy/auth/kanban_card_floor_test.go`.
+- Retirement condition: retire when Hermes stops sending the card header or upstream provides an equivalent per-request reserve keyed on caller attribution.
+
+Use stable IDs `CPA-017` and onward for future logical patches.
 Upstream maintenance-contract issue/PR associations: none found when checked 2026-09-13.
 Retain this contract while maintaining the fork. Retire behavioral patches only after a released upstream implementation passes their complete regression contract.
 

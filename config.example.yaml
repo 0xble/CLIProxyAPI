@@ -266,6 +266,14 @@ routing:
   # permanent failures still fail over. Ignored when routing.session-affinity is false.
   session-affinity-encryption-guard: true
 
+  # Kanban-only Claude reserve. Requests carrying X-Hermes-Kanban-Card skip any
+  # reserve-pool credential below the floors in kanban.launch_check of the Hermes
+  # config below, and get a retryable quota_floor defer when none is left. The
+  # header is consumed here and never forwarded. Disabled by default.
+  # kanban-card-floor:
+  #   enabled: true
+  #   policy-file: ~/.hermes/config.yaml
+
   # Quota-aware binding for trusted Hermes routes. Disabled by default, and inert
   # for every client key not listed below. Hermes sends X-Hermes-Execution-Id and
   # X-Hermes-Request-Class; both are consumed here and never forwarded upstream.

@@ -122,6 +122,8 @@ type authSelectionEligibility struct {
 	speedTier                 bool
 	requireImageGeneration    bool
 	globalImageGenDisabledAll bool
+	// kanbanFloor keeps card work off reserve-pool credentials below the Kanban reserve.
+	kanbanFloor *kanbanFloorGate
 }
 
 func withRequiredAuthKind(ctx context.Context, requiredKind string) context.Context {
@@ -182,6 +184,7 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 		eligibility.credentialPolicy, _ = ctx.Value(credentialPolicyContextKey{}).(string)
 		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
 			eligibility.includedOnly = request.lane.includedOnly
+			eligibility.kanbanFloor = request.kanbanFloor
 		}
 	}
 	return eligibility
@@ -222,6 +225,9 @@ func (e authSelectionEligibility) allowsBeforeCreditGuard(auth *Auth, model stri
 		return false
 	}
 	if spendGuardBlocked(auth, model) {
+		return false
+	}
+	if blocked, _ := e.kanbanFloor.blocks(auth, model, time.Now()); blocked {
 		return false
 	}
 	return auth.allowsModelProtocol(model, e.decisions)

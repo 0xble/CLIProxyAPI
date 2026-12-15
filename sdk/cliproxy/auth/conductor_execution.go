@@ -1918,6 +1918,7 @@ func (m *Manager) pickNextMixedWithLazyDiscoveryOnce(ctx context.Context, provid
 	auth, executor, provider, errPick := m.pickWithTraffic(ctx, providers, routeModel, pickOpts, tried)
 	if errPick != nil {
 		errPick = m.codexCreditGuardPickError(ctx, providers, routeModel, pickOpts, tried, errPick)
+		errPick = m.kanbanFloorDefer(ctx, providers, routeModel, errPick)
 	}
 	if errPick == nil || isSchedulerRejectError(errPick) || isRequestStopError(errPick) || ctx == nil || ctx.Err() != nil || !slices.Contains(providers, "antigravity") {
 		return auth, executor, provider, errPick

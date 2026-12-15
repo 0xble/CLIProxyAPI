@@ -931,6 +931,12 @@ type RoutingConfig struct {
 	// QuotaRouting enables quota-aware binding for trusted Hermes routes. Disabled by default.
 	QuotaRouting QuotaRoutingConfig `yaml:"quota-routing,omitempty" json:"quota-routing,omitempty"`
 
+	// KanbanCardFloor keeps Hermes Kanban card requests (X-Hermes-Kanban-Card) off any
+	// reserve-pool credential below the Kanban reserve, before send. The floors come from
+	// Hermes's own kanban.launch_check settings in PolicyFile, never from this config.
+	// Disabled by default.
+	KanbanCardFloor KanbanCardFloorConfig `yaml:"kanban-card-floor,omitempty" json:"kanban-card-floor,omitempty"`
+
 	// NightShift holds the day/night window table for account traffic shaping.
 	// While enabled, background traffic inside the night window is released
 	// from the short-window account limits; the weekly reserve still applies to
@@ -942,6 +948,13 @@ type RoutingConfig struct {
 	// Matching ignores case and thinking suffixes (e.g. "claude-fable-5-2(high)" matches
 	// "claude-fable-5-2"). Empty by default. Ignored when SessionAffinity is false.
 	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+}
+
+// KanbanCardFloorConfig points CPA at the Hermes config that owns the Kanban reserve.
+type KanbanCardFloorConfig struct {
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// PolicyFile is the Hermes config.yaml holding kanban.launch_check. A leading ~ expands.
+	PolicyFile string `yaml:"policy-file,omitempty" json:"policy-file,omitempty"`
 }
 
 // QuotaRoutingConfig configures bind-time quota scoring and per-client-key routing lanes.

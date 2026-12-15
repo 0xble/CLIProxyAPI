@@ -1,0 +1,235 @@
+package auth
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+)
+
+const floorModel = "traffic-tier-test-model"
+
+func writeKanbanPolicy(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const hermesPolicy = `
+kanban:
+  launch_check:
+    enabled: true
+    reserve_percent: 35
+    final_reserve_percent: 10
+`
+
+func floorAuth(id string, observed time.Time, weeklyUsed, shortUsed string, weeklyReset time.Duration) *Auth {
+	now := time.Now()
+	return &Auth{ID: id, Provider: "claude", Status: StatusActive, Quota: QuotaState{ObservedAt: observed, Signals: map[string]string{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": weeklyUsed,
+		"Anthropic-Ratelimit-Unified-7d-Reset":       fmt.Sprint(now.Add(weeklyReset).Unix()),
+		"Anthropic-Ratelimit-Unified-5h-Utilization": shortUsed,
+		"Anthropic-Ratelimit-Unified-5h-Reset":       fmt.Sprint(now.Add(3 * time.Hour).Unix()),
+	}}}
+}
+
+func newFloorManager(t *testing.T, policyPath string, auths ...*Auth) *Manager {
+	t.Helper()
+	m := NewManager(nil, &FillFirstSelector{}, nil)
+	m.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
+	m.RegisterExecutor(schedulerProviderTestExecutor{provider: "codex"})
+	cfg := &internalconfig.Config{}
+	cfg.Routing.KanbanCardFloor = internalconfig.KanbanCardFloorConfig{Enabled: policyPath != "", PolicyFile: policyPath}
+	m.SetConfig(cfg)
+	for _, a := range auths {
+		if _, err := m.Register(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		registerSchedulerModels(t, a.Provider, floorModel, a.ID)
+	}
+	return m
+}
+
+func floorPick(m *Manager, provider string, headers http.Header, metadata map[string]any) (*Auth, error) {
+	opts := executor.Options{Headers: headers, Metadata: metadata}
+	ctx, opts := m.consumeTrafficClass(context.Background(), opts, false)
+	a, _, _, err := m.pickNextMixedWithLazyDiscoveryOnce(ctx, []string{provider}, floorModel, opts, nil)
+	return a, err
+}
+
+func cardHeaders(card string) http.Header {
+	h := http.Header{}
+	h.Set(requestClassHeader, "background")
+	if card != "" {
+		h.Set(KanbanCardHeader, card)
+	}
+	return h
+}
+
+func TestKanbanCardFloorExcludesOnlyCardWork(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	low := floorAuth("low", now, "0.70", "0.10", 72*time.Hour) // 30% weekly left < 35%
+	m := newFloorManager(t, policy, low)
+
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("card request spent the Kanban reserve")
+	} else if code := err.(interface{ ErrorCode() string }).ErrorCode(); code != "quota_floor" {
+		t.Fatalf("card defer code = %q, want quota_floor", code)
+	}
+	// Chat, its delegates and cron send no card header: the floor never applies.
+	for _, headers := range []http.Header{cardHeaders(""), {}} {
+		if a, err := floorPick(m, "claude", headers, nil); err != nil || a.ID != "low" {
+			t.Fatalf("non-card request blocked: auth=%v err=%v", a, err)
+		}
+	}
+}
+
+func TestKanbanCardFloorExactBoundariesAndFinalWindow(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	cases := []struct {
+		name          string
+		weekly, short string
+		reset         time.Duration
+		ok            bool
+	}{
+		{"exact weekly floor", "0.65", "0.10", 72 * time.Hour, true},
+		{"just below weekly floor", "0.65004", "0.10", 72 * time.Hour, false},
+		{"exact 5h floor", "0.10", "0.70", 72 * time.Hour, true},
+		{"just below 5h floor", "0.10", "0.7000001", 72 * time.Hour, false},
+		{"final 24h uses 10%", "0.85", "0.10", 20 * time.Hour, true},
+		{"final 24h below 10%", "0.95", "0.10", 20 * time.Hour, false},
+		{"over-full reading", "1.2", "0.10", 72 * time.Hour, false},
+		{"negative reading", "-0.1", "0.10", 72 * time.Hour, false},
+		{"NaN reading", "NaN", "0.10", 72 * time.Hour, false},
+		{"reset already passed", "0.10", "0.10", -time.Hour, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newFloorManager(t, policy, floorAuth("a", now, tc.weekly, tc.short, tc.reset))
+			a, err := floorPick(m, "claude", cardHeaders("t_card"), nil)
+			if tc.ok != (err == nil && a != nil) {
+				t.Fatalf("ok=%v, got auth=%v err=%v", tc.ok, a, err)
+			}
+		})
+	}
+}
+
+func TestKanbanCardFloorStaleOrMissingExcludesOnlyThatAccount(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	stale := floorAuth("a-stale", now.Add(-7*time.Hour), "0.10", "0.10", 72*time.Hour)
+	future := floorAuth("b-future", now.Add(time.Hour), "0.10", "0.10", 72*time.Hour)
+	missing := &Auth{ID: "c-missing", Provider: "claude", Status: StatusActive}
+	fresh := floorAuth("d-fresh", now, "0.10", "0.10", 72*time.Hour)
+	m := newFloorManager(t, policy, stale, future, missing, fresh)
+	for i := 0; i < 4; i++ {
+		if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "d-fresh" {
+			t.Fatalf("card pick = %v, %v; want the fresh sibling", a, err)
+		}
+	}
+	if a, err := floorPick(m, "claude", cardHeaders(""), nil); err != nil || a.ID != "a-stale" {
+		t.Fatalf("chat pick = %v, %v; stale data must not exclude chats", a, err)
+	}
+}
+
+func TestKanbanCardFloorAppliesToPinnedRoutes(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	low := floorAuth("low", now, "0.70", "0.10", 72*time.Hour)
+	ok := floorAuth("ok", now, "0.10", "0.10", 72*time.Hour)
+	m := newFloorManager(t, policy, low, ok)
+	pinned := map[string]any{executor.PinnedAuthMetadataKey: "low"}
+	if a, err := floorPick(m, "claude", cardHeaders("t_card"), pinned); err == nil {
+		t.Fatalf("pinned card request reached the floored account %v", a.ID)
+	}
+	if a, err := floorPick(m, "claude", cardHeaders(""), map[string]any{executor.PinnedAuthMetadataKey: "low"}); err != nil || a.ID != "low" {
+		t.Fatalf("pinned chat = %v, %v", a, err)
+	}
+}
+
+func TestKanbanCardFloorLeavesOtherPoolsAlone(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	codex := &Auth{ID: "gpt", Provider: "codex", Status: StatusActive}
+	m := newFloorManager(t, policy, codex)
+	if a, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err != nil || a.ID != "gpt" {
+		t.Fatalf("GPT has no Kanban reserve: %v, %v", a, err)
+	}
+}
+
+func TestKanbanCardFloorFollowsHermesPolicyEdits(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	m := newFloorManager(t, policy, floorAuth("a", now, "0.70", "0.10", 72*time.Hour))
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("30% left must be below the 35% floor")
+	}
+	later := time.Now().Add(2 * time.Second)
+	if err := os.WriteFile(policy, []byte("kanban:\n  launch_check:\n    reserve_percent: 25\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(policy, later, later)
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil {
+		t.Fatalf("Hermes edit to 25%% not honored: %v", err)
+	}
+}
+
+func TestKanbanCardFloorFailsClosedOnUnreadablePolicy(t *testing.T) {
+	now := time.Now()
+	for name, path := range map[string]string{
+		"missing":   filepath.Join(t.TempDir(), "absent.yaml"),
+		"malformed": writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_percent: lots\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFloorManager(t, path, floorAuth("a", now, "0.10", "0.10", 72*time.Hour),
+				&Auth{ID: "gpt", Provider: "codex", Status: StatusActive})
+			if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+				t.Fatal("unreadable policy let a card spend Claude")
+			}
+			if _, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err != nil {
+				t.Fatalf("GPT must stay usable: %v", err)
+			}
+			if _, err := floorPick(m, "claude", cardHeaders(""), nil); err != nil {
+				t.Fatalf("chat must stay usable: %v", err)
+			}
+		})
+	}
+}
+
+func TestKanbanCardHeaderIsConsumedAndNeverForwarded(t *testing.T) {
+	headers := http.Header{}
+	headers.Add("x-hermes-kanban-card", "t_1")
+	headers.Add(KanbanCardHeader, "t_2")
+	ctx := ConsumeKanbanCardHeader(context.Background(), headers)
+	if hasKanbanCardHeader(headers) {
+		t.Fatal("card header left on the request")
+	}
+	if got := kanbanCardFromContext(ctx); got != "ambiguous" {
+		t.Fatalf("duplicate card headers = %q, want card work marked ambiguous", got)
+	}
+	m := newFloorManager(t, "")
+	opts := executor.Options{Headers: http.Header{KanbanCardHeader: {"t_3"}}}
+	caller := opts.Headers
+	_, opts = m.consumeTrafficClass(context.Background(), opts, false)
+	if hasKanbanCardHeader(opts.Headers) || !hasKanbanCardHeader(caller) {
+		t.Fatal("SDK options must be stripped without mutating the caller's headers")
+	}
+}
+
+func TestKanbanCardFloorDisabledChangesNothing(t *testing.T) {
+	now := time.Now()
+	m := newFloorManager(t, "", floorAuth("low", now, "0.99", "0.99", 72*time.Hour))
+	if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "low" {
+		t.Fatalf("disabled floor changed selection: %v, %v", a, err)
+	}
+}
