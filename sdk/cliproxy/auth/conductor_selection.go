@@ -3109,7 +3109,8 @@ func (m *Manager) pickNext(ctx context.Context, provider, model string, opts cli
 	opts.Metadata[cliproxyexecutor.SessionAffinityModelMetadataKey] = model
 	setAntigravityKeepaliveMetadata(&opts, !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider([]string{provider}))
 
-	if opts.SourceFormat == translator.FormatOpenAIDecisions || m.hasPluginScheduler() || !m.useSchedulerFastPath() {
+	if opts.SourceFormat == translator.FormatOpenAIDecisions || m.hasPluginScheduler() || !m.useSchedulerFastPath() ||
+		m.kanbanFloorGateForRequest(ctx) != nil {
 		return m.pickNextLegacy(ctx, provider, model, opts, tried)
 	}
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
@@ -3478,7 +3479,10 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 	opts.Metadata[cliproxyexecutor.SessionAffinityModelMetadataKey] = model
 	setAntigravityKeepaliveMetadata(&opts, !isCountTokensOperationMetadata(opts.Metadata) && cliproxysession.IsAntigravityPromptCacheKeepalivePayload(opts.OriginalRequest) && hasAntigravityProvider(providers))
 
-	if opts.SourceFormat == translator.FormatOpenAIDecisions || m.hasPluginScheduler() || !m.useSchedulerFastPath() {
+	// Card work judges the Kanban floor on live credential readings: a scheduler shard caches the
+	// auth as of its own model's last update, so another model's newer reading would be missed.
+	if opts.SourceFormat == translator.FormatOpenAIDecisions || m.hasPluginScheduler() || !m.useSchedulerFastPath() ||
+		m.kanbanFloorGateForRequest(ctx) != nil {
 		return m.pickNextMixedLegacy(ctx, providers, model, opts, tried)
 	}
 

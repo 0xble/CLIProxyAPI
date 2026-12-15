@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"errors"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -52,6 +54,9 @@ type kanbanFloorSource struct {
 	size    int64
 	policy  kanbanFloorPolicy
 	err     error
+	// pools is the reserve-pool membership last read successfully from path. A
+	// later unreadable policy keeps excluding exactly those pools from card work.
+	pools map[string]struct{}
 }
 
 var kanbanFloorCache kanbanFloorSource
@@ -74,20 +79,37 @@ func loadKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 	c := &kanbanFloorCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.path != path {
+		c.path, c.modTime, c.size, c.policy, c.err, c.pools = path, time.Time{}, 0, kanbanFloorPolicy{}, nil, nil
+	}
 	info, err := os.Stat(path)
 	if err != nil {
-		c.path, c.err = path, err
-		return kanbanFloorPolicy{}, err
+		c.modTime, c.size, c.err = time.Time{}, 0, err
+		return c.failedPolicy(), err
 	}
-	if c.path == path && c.modTime.Equal(info.ModTime()) && c.size == info.Size() {
-		return c.policy, c.err
+	if c.modTime.Equal(info.ModTime()) && c.size == info.Size() && (c.err != nil || c.policy.pools != nil) {
+		if c.err != nil {
+			return c.failedPolicy(), c.err
+		}
+		return c.policy, nil
 	}
-	c.path, c.modTime, c.size = path, info.ModTime(), info.Size()
+	c.modTime, c.size = info.ModTime(), info.Size()
 	c.policy, c.err = parseKanbanFloorPolicy(path)
 	if c.err != nil {
 		log.WithError(c.err).Warn("kanban card floor: Hermes policy unreadable, card requests excluded from reserve pools")
+		return c.failedPolicy(), c.err
 	}
-	return c.policy, c.err
+	c.pools = c.policy.pools
+	return c.policy, nil
+}
+
+// failedPolicy carries only the pool membership an unreadable policy still
+// excludes: the last pools read from this path, else the default Claude pool.
+func (c *kanbanFloorSource) failedPolicy() kanbanFloorPolicy {
+	if c.pools != nil {
+		return kanbanFloorPolicy{pools: c.pools}
+	}
+	return kanbanFloorPolicy{pools: defaultKanbanFloorPolicy().pools}
 }
 
 func parseKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
@@ -123,7 +145,7 @@ func parseKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 			return nil
 		}
 		h, errParse := strconv.ParseFloat(strings.TrimSpace(toString(value)), 64)
-		if errParse != nil || h < 0 || h > 24*365 {
+		if errParse != nil || math.IsNaN(h) || math.IsInf(h, 0) || h < 0 || h > 24*365 {
 			return &Error{Code: "kanban_floor_policy", Message: "kanban.launch_check." + key + " must be a non-negative number of hours"}
 		}
 		*into = time.Duration(h * float64(time.Hour))
@@ -244,14 +266,11 @@ func (g *kanbanFloorGate) blocks(auth *Auth, model string, now time.Time) (bool,
 	if g == nil || auth == nil {
 		return false, ""
 	}
-	if g.err != nil {
-		if _, ok := defaultKanbanFloorPolicy().pools[strings.ToLower(auth.Provider)]; ok {
-			return true, "policy_unreadable"
-		}
-		return false, ""
-	}
 	if _, ok := g.policy.pools[strings.ToLower(strings.TrimSpace(auth.Provider))]; !ok {
 		return false, ""
+	}
+	if g.err != nil {
+		return true, "policy_unreadable"
 	}
 	// Claude's unified windows are per account, and every response updates the
 	// credential-wide reading, so the newest reading decides whichever model it came from.
@@ -320,6 +339,16 @@ func (m *Manager) kanbanFloorGateForRequest(ctx context.Context) *kanbanFloorGat
 	return kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot())
 }
 
+// isHomeNoCandidateError reports a Home answer that no credential is left for the
+// request. Dispatch, payload and transport failures keep their own diagnostics.
+func isHomeNoCandidateError(err error) bool {
+	var authErr *Error
+	if !errors.As(err, &authErr) || authErr == nil {
+		return false
+	}
+	return authErr.Code == "auth_not_found" || authErr.Code == "auth_unavailable"
+}
+
 // kanbanFloorDeferError is the typed pre-send defer Hermes checkpoints on. The
 // Kanban worker releases its slot and resumes on fresh eligibility, a reset or a shift.
 func kanbanFloorDeferError(gate *kanbanFloorGate, model string) error {
@@ -365,7 +394,7 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 			continue
 		}
 		selectionModel := m.selectionModelForAuth(auth, model)
-		if blocked, _, _ := isAuthBlockedForModel(auth, selectionModel, now); blocked {
+		if blocked, _, _ := isAuthBlockedForModelForRequest(ctx, auth, selectionModel, now, opts.Headers); blocked {
 			continue
 		}
 		if blocked, _ := gate.blocks(auth, selectionModel, now); blocked {
@@ -386,10 +415,7 @@ func (m *Manager) kanbanFloorBlocksSelected(gate *kanbanFloorGate, auth *Auth, m
 	if gate == nil || auth == nil {
 		return false
 	}
-	m.mu.RLock()
-	local := m.auths[strings.TrimSpace(auth.ID)]
-	m.mu.RUnlock()
-	if local != nil {
+	if local, ok := m.GetByID(strings.TrimSpace(auth.ID)); ok {
 		auth = local
 	}
 	blocked, _ := gate.blocks(auth, m.selectionModelForAuth(auth, model), time.Now())

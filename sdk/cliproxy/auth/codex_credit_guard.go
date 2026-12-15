@@ -274,7 +274,7 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 		selection, err := m.pickHomeDispatchSelectionCreditGuarded(ctx, model, opts)
 		if err != nil {
 			// The floor removed a Home candidate and nothing else is left for this card.
-			if floored && !isRequestStopError(err) && !isSchedulerRejectError(err) && (ctx == nil || ctx.Err() == nil) {
+			if floored && isHomeNoCandidateError(err) && !isRequestStopError(err) && !isSchedulerRejectError(err) && (ctx == nil || ctx.Err() == nil) {
 				return nil, kanbanFloorDeferError(floor, model)
 			}
 			return nil, err

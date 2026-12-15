@@ -365,3 +365,93 @@ func TestKanbanCardFloorAppliesToHomeDispatch(t *testing.T) {
 	}
 	selection.End("test")
 }
+
+func TestKanbanCardFloorReadsLiveCredentialNotAWarmSchedulerShard(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	m := newFloorManager(t, policy, floorAuth("a", now, "0.10", "0.10", 72*time.Hour))
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil {
+		t.Fatalf("warm pick: %v", err)
+	}
+	// Another model's response moves the account below the floor without touching this model's shard.
+	m.mu.Lock()
+	m.auths["a"].Quota = floorAuth("a", now.Add(time.Second), "0.80", "0.10", 72*time.Hour).Quota
+	m.mu.Unlock()
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("card work used a warm shard's older above-floor reading")
+	}
+	if a, err := floorPick(m, "claude", http.Header{}, nil); err != nil || a.ID != "a" {
+		t.Fatalf("chat pick = %v, %v", a, err)
+	}
+}
+
+func TestKanbanCardFloorDefersOnAShapedCredentialBelowItsOwnReserve(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	// Traffic-shaped without hard_reserve: its own 10% reserve does not gate selection,
+	// so only the Kanban floor removes it and the card must get the typed defer.
+	a := hardReserveAuth("shaped", nil)
+	a.Quota = floorAuth("shaped", now, "0.95", "0.10", 72*time.Hour).Quota
+	m := newFloorManager(t, policy, a)
+	_, err := floorPick(m, "claude", cardHeaders("t_card"), nil)
+	if c, ok := err.(interface{ ErrorCode() string }); !ok || c.ErrorCode() != "quota_floor" {
+		t.Fatalf("shaped credential below both reserves = %v, want quota_floor", err)
+	}
+}
+
+func TestKanbanCardFloorUnreadablePolicyKeepsConfiguredPools(t *testing.T) {
+	path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_pools: [codex]\n")
+	now := time.Now()
+	codex := &Auth{ID: "cx", Provider: "codex", Status: StatusActive}
+	claude := floorAuth("cl", now, "0.95", "0.95", 72*time.Hour)
+	m := newFloorManager(t, path, codex, claude)
+	if _, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("codex has no reading but is a configured reserve pool")
+	}
+	if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "cl" {
+		t.Fatalf("claude is outside the configured pools: %v, %v", a, err)
+	}
+	for name, body := range map[string]string{"invalid": "kanban:\n  launch_check:\n    reserve_percent: 500\n", "removed": ""} {
+		if body == "" {
+			_ = os.Remove(path)
+		} else if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		future := time.Now().Add(time.Minute)
+		_ = os.Chtimes(path, future, future)
+		if _, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err == nil {
+			t.Fatalf("%s policy released the configured codex pool", name)
+		}
+		if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "cl" {
+			t.Fatalf("%s policy newly blocked claude outside the configured pools: %v, %v", name, a, err)
+		}
+	}
+}
+
+func TestKanbanCardFloorRejectsNonFiniteHours(t *testing.T) {
+	for _, value := range []string{".nan", ".inf", "-.inf"} {
+		path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    max_reading_age_hours: "+value+"\n")
+		if _, err := parseKanbanFloorPolicy(path); err == nil {
+			t.Fatalf("max_reading_age_hours %s accepted", value)
+		}
+	}
+}
+
+func TestKanbanCardFloorHomeDispatchFailureKeepsItsError(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	dispatcher := &fixtureHomeDispatcher{payloads: [][]byte{claudeHomePayload("low"), []byte(`{"error":{"type":"home_unavailable","message":"down"}}`)}}
+	m := newHomeSelectionTestManager(t, dispatcher)
+	m.executors["claude"] = schedulerTestExecutor{provider: "claude"}
+	cfg := &internalconfig.Config{}
+	cfg.Routing.KanbanCardFloor = internalconfig.KanbanCardFloorConfig{Enabled: true, PolicyFile: policy}
+	m.SetConfig(cfg)
+	if _, err := m.Register(context.Background(), floorAuth("low", now, "0.70", "0.10", 72*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, _ := m.consumeTrafficClass(context.Background(), executor.Options{Headers: cardHeaders("t_card")}, false)
+	_, err := m.pickHomeDispatchSelection(ctx, floorModel, executor.Options{})
+	if c, ok := err.(interface{ ErrorCode() string }); err == nil || (ok && c.ErrorCode() == "quota_floor") {
+		t.Fatalf("Home failure after a floored pick = %v, want its own error", err)
+	}
+}
