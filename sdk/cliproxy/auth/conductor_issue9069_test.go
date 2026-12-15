@@ -238,9 +238,13 @@ func TestIssue9069_MarkResultFlowMixedOverloadAndQuota(t *testing.T) {
 			t.Fatalf("MarkResult flow error leaked account identifier %q: %q", secretID, msg)
 		}
 	}
+	// The fork caps a Codex server_is_overloaded cooldown at
+	// codexOverloadCooldownCap (CPA-015), so the earliest recovery is the
+	// cap rather than the upstream 325s hint.
 	retryAfterSec, errAtoi := strconv.Atoi(SafeResponseHeaders(errExec).Get("Retry-After"))
-	if errAtoi != nil || retryAfterSec < 320 || retryAfterSec > 326 {
-		t.Fatalf("MarkResult flow Retry-After = %q, want ~325s", SafeResponseHeaders(errExec).Get("Retry-After"))
+	wantRetry := int(codexOverloadCooldownCap / time.Second)
+	if errAtoi != nil || retryAfterSec < wantRetry-5 || retryAfterSec > wantRetry+1 {
+		t.Fatalf("MarkResult flow Retry-After = %q, want ~%ds", SafeResponseHeaders(errExec).Get("Retry-After"), wantRetry)
 	}
 }
 
