@@ -12,6 +12,8 @@ import (
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
@@ -145,7 +147,12 @@ func parseKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 		}
 		policy.pools = make(map[string]struct{}, len(list))
 		for _, pool := range list {
-			policy.pools[strings.ToLower(strings.TrimSpace(toString(pool)))] = struct{}{}
+			name, isString := pool.(string)
+			name = strings.ToLower(strings.TrimSpace(name))
+			if !isString || name == "" {
+				return kanbanFloorPolicy{}, &Error{Code: "kanban_floor_policy", Message: "kanban.launch_check.reserve_pools entries must be nonempty pool names"}
+			}
+			policy.pools[name] = struct{}{}
 		}
 	}
 	return policy, nil
@@ -246,11 +253,14 @@ func (g *kanbanFloorGate) blocks(auth *Auth, model string, now time.Time) (bool,
 	if _, ok := g.policy.pools[strings.ToLower(strings.TrimSpace(auth.Provider))]; !ok {
 		return false, ""
 	}
+	// Claude's unified windows are per account, and every response updates the
+	// credential-wide reading, so the newest reading decides whichever model it came from.
 	quota := auth.Quota
-	if state := existingModelState(auth, model); state != nil && len(state.Quota.Signals) > 0 {
+	if state := existingModelState(auth, model); state != nil && len(state.Quota.Signals) > 0 &&
+		state.Quota.ObservedAt.After(quota.ObservedAt) {
 		quota = state.Quota
 	}
-	if quota.ObservedAt.IsZero() || quota.ObservedAt.After(now.Add(5*time.Minute)) ||
+	if quota.ObservedAt.IsZero() || quota.ObservedAt.After(now) ||
 		(g.policy.maxAge > 0 && now.Sub(quota.ObservedAt) > g.policy.maxAge) {
 		return true, "reading_stale"
 	}
@@ -296,14 +306,37 @@ func kanbanWindow(signals map[string]string, window string, now time.Time) (*big
 	return used, reset, true
 }
 
-// kanbanFloorDefer turns a failed pick into the typed pre-send defer Hermes
-// checkpoints on, when the card floor is what left no candidate. The Kanban
-// worker releases its slot and resumes on fresh eligibility, a reset or a shift.
-func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, model string, errPick error) error {
-	if errPick == nil || isRequestStopError(errPick) || m == nil {
+// kanbanFloorGateForRequest returns the gate resolved for this request when it
+// entered execution, so every pick, retry and Home redispatch judges one policy.
+func (m *Manager) kanbanFloorGateForRequest(ctx context.Context) *kanbanFloorGate {
+	if ctx != nil {
+		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
+			return request.kanbanFloor
+		}
+	}
+	if m == nil {
+		return nil
+	}
+	return kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot())
+}
+
+// kanbanFloorDeferError is the typed pre-send defer Hermes checkpoints on. The
+// Kanban worker releases its slot and resumes on fresh eligibility, a reset or a shift.
+func kanbanFloorDeferError(gate *kanbanFloorGate, model string) error {
+	log.WithFields(log.Fields{"card": gate.card, "model": model}).Info("kanban card floor: request deferred before send")
+	return &quotaDeferredError{code: "quota_floor", retryAfter: 5 * time.Minute}
+}
+
+// kanbanFloorDefer turns a failed pick into the typed defer only when the floor
+// is what removed a candidate this request could otherwise have used: same pin,
+// providers, route model, untried set, every other eligibility rule, and no
+// cooldown. Any other failure, including a scheduler rejection or cancellation,
+// keeps its own error.
+func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, errPick error) error {
+	if errPick == nil || m == nil || isRequestStopError(errPick) || isSchedulerRejectError(errPick) || (ctx != nil && ctx.Err() != nil) {
 		return errPick
 	}
-	gate := kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot())
+	gate := m.kanbanFloorGateForRequest(ctx)
 	if gate == nil {
 		return errPick
 	}
@@ -311,17 +344,31 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 	for _, provider := range normalizeProviderKeys(providers) {
 		providerSet[provider] = struct{}{}
 	}
+	eligibility := authSelectionEligibilityForRequest(ctx, opts)
+	eligibility.kanbanFloor = nil
+	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	floored := false
 	m.mu.RLock()
 	for _, auth := range m.auths {
-		if isAuthDisabled(auth) {
+		if isAuthDisabled(auth) || (pinnedAuthID != "" && auth.ID != pinnedAuthID) {
+			continue
+		}
+		if _, attempted := tried[auth.ID]; attempted {
 			continue
 		}
 		if _, ok := providerSet[canonicalSchedulingProvider(executorKeyFromAuth(auth))]; !ok {
 			continue
 		}
-		if blocked, _ := gate.blocks(auth, m.selectionModelForAuth(auth, model), now); blocked {
+		if !eligibility.allows(auth, model) || (model != "" && !m.authSupportsRouteModel(registryRef, auth, model)) {
+			continue
+		}
+		selectionModel := m.selectionModelForAuth(auth, model)
+		if blocked, _, _ := isAuthBlockedForModel(auth, selectionModel, now); blocked {
+			continue
+		}
+		if blocked, _ := gate.blocks(auth, selectionModel, now); blocked {
 			floored = true
 			break
 		}
@@ -330,6 +377,21 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 	if !floored {
 		return errPick
 	}
-	log.WithFields(log.Fields{"card": gate.card, "model": model}).Info("kanban card floor: request deferred before send")
-	return &quotaDeferredError{code: "quota_floor", retryAfter: 5 * time.Minute}
+	return kanbanFloorDeferError(gate, model)
+}
+
+// kanbanFloorBlocksSelected judges an account Home selected, against the
+// locally registered copy that holds its passive quota reading.
+func (m *Manager) kanbanFloorBlocksSelected(gate *kanbanFloorGate, auth *Auth, model string) bool {
+	if gate == nil || auth == nil {
+		return false
+	}
+	m.mu.RLock()
+	local := m.auths[strings.TrimSpace(auth.ID)]
+	m.mu.RUnlock()
+	if local != nil {
+		auth = local
+	}
+	blocked, _ := gate.blocks(auth, m.selectionModelForAuth(auth, model), time.Now())
+	return blocked
 }

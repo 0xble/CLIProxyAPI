@@ -268,24 +268,39 @@ func (m *Manager) pickHomeDispatchSelection(ctx context.Context, model string, o
 		return m.pickHomeDispatchSelectionUnguarded(ctx, model, opts)
 	}
 	spendBlocked := make(map[string]struct{})
+	floor := m.kanbanFloorGateForRequest(ctx)
+	floored := false
 	for {
 		selection, err := m.pickHomeDispatchSelectionCreditGuarded(ctx, model, opts)
 		if err != nil {
+			// The floor removed a Home candidate and nothing else is left for this card.
+			if floored && !isRequestStopError(err) && !isSchedulerRejectError(err) && (ctx == nil || ctx.Err() == nil) {
+				return nil, kanbanFloorDeferError(floor, model)
+			}
 			return nil, err
 		}
 		auth := selection.CloneAuth()
-		if !m.spendGuardBlocksSelected(auth, model) {
+		guard, reason := "", ""
+		if m.spendGuardBlocksSelected(auth, model) {
+			guard, reason = "codex spend guard", "codex_spend_guard"
+		} else if m.kanbanFloorBlocksSelected(floor, auth, model) {
+			guard, reason = "kanban card floor", "kanban_card_floor"
+			floored = true
+		} else {
 			return selection, nil
 		}
 		authID := ""
 		if auth != nil {
 			authID = strings.TrimSpace(auth.ID)
 		}
-		log.WithFields(log.Fields{"auth": authID}).Info("codex spend guard: Home selection skipped")
-		if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, "codex_spend_guard"); errEnd != nil {
+		log.WithFields(log.Fields{"auth": authID}).Info(guard + ": Home selection skipped")
+		if errEnd := m.endHomeSelectionBeforeRedispatch(ctx, selection, reason); errEnd != nil {
 			return nil, errEnd
 		}
 		if _, repeated := spendBlocked[authID]; repeated || authID == "" {
+			if floored {
+				return nil, kanbanFloorDeferError(floor, model)
+			}
 			return nil, &Error{Code: "auth_not_found", Message: "no auth available within codex spend guard"}
 		}
 		spendBlocked[authID] = struct{}{}

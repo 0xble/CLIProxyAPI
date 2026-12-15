@@ -233,3 +233,135 @@ func TestKanbanCardFloorDisabledChangesNothing(t *testing.T) {
 		t.Fatalf("disabled floor changed selection: %v, %v", a, err)
 	}
 }
+
+func TestKanbanCardFloorNewestReadingDecidesAcrossModels(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	// The credential-wide reading is newest (another model reported 80% weekly used).
+	a := floorAuth("a", now, "0.80", "0.10", 72*time.Hour)
+	old := floorAuth("x", now.Add(-time.Hour), "0.50", "0.10", 72*time.Hour).Quota
+	a.ModelStates = map[string]*ModelState{floorModel: {Quota: old}}
+	m := newFloorManager(t, policy, a)
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("an older per-model reading hid the newer below-floor credential reading")
+	}
+	// A newer per-model reading still decides when it is the latest.
+	b := floorAuth("b", now.Add(-time.Hour), "0.80", "0.10", 72*time.Hour)
+	b.ModelStates = map[string]*ModelState{floorModel: {Quota: floorAuth("y", now, "0.10", "0.10", 72*time.Hour).Quota}}
+	m = newFloorManager(t, policy, b)
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil {
+		t.Fatalf("newest per-model reading above the floor must launch: %v", err)
+	}
+}
+
+func TestKanbanCardFloorRejectsAnyFutureReading(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	m := newFloorManager(t, policy, floorAuth("a", time.Now().Add(time.Minute), "0.10", "0.10", 72*time.Hour))
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("a reading 1 minute in the future was accepted")
+	}
+}
+
+func TestKanbanCardFloorMalformedPoolsFailClosed(t *testing.T) {
+	now := time.Now()
+	for name, pools := range map[string]string{
+		"null entry":    "[null]",
+		"mapping entry": "[{claude: true}]",
+		"empty entry":   "[\"\"]",
+		"number entry":  "[7]",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_pools: "+pools+"\n")
+			m := newFloorManager(t, path, floorAuth("a", now, "0.10", "0.10", 72*time.Hour))
+			if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+				t.Fatal("malformed reserve_pools disabled the Claude floor")
+			}
+		})
+	}
+}
+
+func TestKanbanCardFloorDeferOnlyWhenTheFloorRemovedACandidate(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	low := floorAuth("low", now, "0.70", "0.10", 72*time.Hour)
+	m := newFloorManager(t, policy, low)
+	code := func(err error) string {
+		if c, ok := err.(interface{ ErrorCode() string }); ok {
+			return c.ErrorCode()
+		}
+		return ""
+	}
+	// Pinned to a missing credential: the floored sibling is not this request's candidate.
+	_, err := floorPick(m, "claude", cardHeaders("t_card"), map[string]any{executor.PinnedAuthMetadataKey: "gone"})
+	if err == nil || code(err) == "quota_floor" {
+		t.Fatalf("missing pin became %v, want its own no-auth error", err)
+	}
+	// Already tried: the floored credential is out of this retry anyway.
+	opts := executor.Options{Headers: cardHeaders("t_card")}
+	ctx, opts := m.consumeTrafficClass(context.Background(), opts, false)
+	_, _, _, err = m.pickNextMixedWithLazyDiscoveryOnce(ctx, []string{"claude"}, floorModel, opts, map[string]struct{}{"low": {}})
+	if err == nil || code(err) == "quota_floor" {
+		t.Fatalf("tried credential became %v, want its own error", err)
+	}
+	// Cancelled request keeps its cancellation.
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if got := m.kanbanFloorDefer(cctx, []string{"claude"}, floorModel, opts, nil, fmt.Errorf("boom")); code(got) == "quota_floor" {
+		t.Fatal("cancelled request converted to quota_floor")
+	}
+	// A cooling-down credential is unavailable for its own reason, not the floor.
+	cool := floorAuth("cool", now, "0.70", "0.10", 72*time.Hour)
+	cool.Unavailable, cool.NextRetryAfter = true, now.Add(time.Hour)
+	cool.ModelStates = map[string]*ModelState{floorModel: {Unavailable: true, NextRetryAfter: now.Add(time.Hour), Quota: cool.Quota}}
+	m = newFloorManager(t, policy, cool)
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); code(err) == "quota_floor" {
+		t.Fatalf("cooldown reported as quota_floor: %v", err)
+	}
+}
+
+func claudeHomePayload(id string) []byte {
+	return []byte(fmt.Sprintf(`{"auth_index":%q,"auth":{"id":%q,"provider":"claude"}}`, id, id))
+}
+
+func TestKanbanCardFloorAppliesToHomeDispatch(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	homeManager := func(payloads ...[]byte) (*Manager, *fixtureHomeDispatcher) {
+		dispatcher := &fixtureHomeDispatcher{payloads: payloads}
+		m := newHomeSelectionTestManager(t, dispatcher)
+		m.executors["claude"] = schedulerTestExecutor{provider: "claude"}
+		cfg := &internalconfig.Config{}
+		cfg.Routing.KanbanCardFloor = internalconfig.KanbanCardFloorConfig{Enabled: true, PolicyFile: policy}
+		m.SetConfig(cfg)
+		for _, a := range []*Auth{floorAuth("low", now, "0.70", "0.10", 72*time.Hour), floorAuth("ok", now, "0.10", "0.10", 72*time.Hour)} {
+			if _, err := m.Register(context.Background(), a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return m, dispatcher
+	}
+	cardCtx := func(m *Manager) context.Context {
+		ctx, _ := m.consumeTrafficClass(context.Background(), executor.Options{Headers: cardHeaders("t_card")}, false)
+		return ctx
+	}
+	// Fallback: Home first offers the floored credential, then the eligible one.
+	m, dispatcher := homeManager(claudeHomePayload("low"), claudeHomePayload("ok"))
+	selection, err := m.pickHomeDispatchSelection(cardCtx(m), floorModel, executor.Options{})
+	if err != nil || selection.CloneAuth().ID != "ok" || dispatcher.calls != 2 {
+		t.Fatalf("Home card pick = %v, %v after %d dispatches; want ok after 2", selection, err, dispatcher.calls)
+	}
+	selection.End("test")
+	// Exhaustion: Home has only the floored credential left, so the card defers.
+	m, _ = homeManager(claudeHomePayload("low"), claudeHomePayload("low"))
+	_, err = m.pickHomeDispatchSelection(cardCtx(m), floorModel, executor.Options{})
+	if c, ok := err.(interface{ ErrorCode() string }); !ok || c.ErrorCode() != "quota_floor" {
+		t.Fatalf("Home exhaustion = %v, want quota_floor", err)
+	}
+	// A chat on Home keeps the floored credential.
+	m, _ = homeManager(claudeHomePayload("low"))
+	selection, err = m.pickHomeDispatchSelection(context.Background(), floorModel, executor.Options{})
+	if err != nil || selection.CloneAuth().ID != "low" {
+		t.Fatalf("Home chat pick = %v, %v", selection, err)
+	}
+	selection.End("test")
+}
