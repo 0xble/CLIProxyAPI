@@ -269,7 +269,9 @@ routing:
   # Kanban-only Claude reserve. Requests carrying X-Hermes-Kanban-Card skip any
   # reserve-pool credential below the floors in kanban.launch_check of the Hermes
   # config below, and get a retryable quota_floor defer when none is left. The
-  # header is consumed here and never forwarded. Disabled by default.
+  # header is consumed here and never forwarded. CPA judges only the claude pool
+  # (the Anthropic unified windows); other reserve_pools stay with Hermes's own
+  # launch check. Disabled by default.
   # kanban-card-floor:
   #   enabled: true
   #   policy-file: ~/.hermes/config.yaml

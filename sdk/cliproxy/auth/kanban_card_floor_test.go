@@ -400,14 +400,11 @@ func TestKanbanCardFloorDefersOnAShapedCredentialBelowItsOwnReserve(t *testing.T
 }
 
 func TestKanbanCardFloorUnreadablePolicyKeepsConfiguredPools(t *testing.T) {
-	path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_pools: [codex]\n")
+	// An explicitly empty pool list: no credential is reserved for chats.
+	path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_pools: []\n")
 	now := time.Now()
-	codex := &Auth{ID: "cx", Provider: "codex", Status: StatusActive}
 	claude := floorAuth("cl", now, "0.95", "0.95", 72*time.Hour)
-	m := newFloorManager(t, path, codex, claude)
-	if _, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err == nil {
-		t.Fatal("codex has no reading but is a configured reserve pool")
-	}
+	m := newFloorManager(t, path, claude)
 	if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "cl" {
 		t.Fatalf("claude is outside the configured pools: %v, %v", a, err)
 	}
@@ -419,12 +416,83 @@ func TestKanbanCardFloorUnreadablePolicyKeepsConfiguredPools(t *testing.T) {
 		}
 		future := time.Now().Add(time.Minute)
 		_ = os.Chtimes(path, future, future)
-		if _, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err == nil {
-			t.Fatalf("%s policy released the configured codex pool", name)
-		}
 		if a, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err != nil || a.ID != "cl" {
 			t.Fatalf("%s policy newly blocked claude outside the configured pools: %v, %v", name, a, err)
 		}
+	}
+}
+
+func TestKanbanCardFloorJudgesOnlyPoolsItCanRead(t *testing.T) {
+	// CPA reads only Claude's unified windows. A codex pool stays with Hermes's launch
+	// check instead of excluding every fresh Codex account as "missing".
+	path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_pools: [claude, codex]\n")
+	now := time.Now()
+	m := newFloorManager(t, path, &Auth{ID: "cx", Provider: "codex", Status: StatusActive},
+		floorAuth("cl", now, "0.95", "0.10", 72*time.Hour))
+	if a, err := floorPick(m, "codex", cardHeaders("t_card"), nil); err != nil || a.ID != "cx" {
+		t.Fatalf("codex card pick = %v, %v", a, err)
+	}
+	if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+		t.Fatal("claude below its floor admitted")
+	}
+}
+
+func TestKanbanCardFloorAcceptsOnlyDecimalReadings(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	for _, used := range []string{"1/2", "0x0", "0/1", "1e-1", ".5", "+0.1"} {
+		m := newFloorManager(t, policy, floorAuth("a", now, used, "0.10", 72*time.Hour))
+		if _, err := floorPick(m, "claude", cardHeaders("t_card"), nil); err == nil {
+			t.Fatalf("utilization %q admitted card work", used)
+		}
+	}
+	for _, percent := range []string{"\"1/2\"", "\"0x10\""} {
+		path := writeKanbanPolicy(t, "kanban:\n  launch_check:\n    reserve_percent: "+percent+"\n")
+		if _, err := parseKanbanFloorPolicy(path); err == nil {
+			t.Fatalf("reserve_percent %s accepted", percent)
+		}
+	}
+}
+
+func TestKanbanCardFloorDirectSDKSelection(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	m := newFloorManager(t, policy, floorAuth("low", now, "0.70", "0.10", 72*time.Hour))
+	headers := cardHeaders("t_card")
+	opts := executor.Options{Headers: headers}
+	code := func(err error) string {
+		if c, ok := err.(interface{ ErrorCode() string }); ok {
+			return c.ErrorCode()
+		}
+		return ""
+	}
+	if _, err := m.SelectAuth(context.Background(), "claude", floorModel, opts); code(err) != "quota_floor" {
+		t.Fatalf("SelectAuth = %v, want quota_floor", err)
+	}
+	if _, err := m.SelectAuthByKind(context.Background(), "claude", floorModel, "oauth", opts); err == nil {
+		t.Fatal("SelectAuthByKind reached the floored credential")
+	}
+	if headers.Get(KanbanCardHeader) == "" {
+		t.Fatal("selection mutated the caller's headers")
+	}
+	if a, err := m.SelectAuth(context.Background(), "claude", floorModel, executor.Options{}); err != nil || a.ID != "low" {
+		t.Fatalf("SDK chat selection = %v, %v", a, err)
+	}
+}
+
+func TestKanbanCardFloorKeepsABoundSessionsOwnError(t *testing.T) {
+	policy := writeKanbanPolicy(t, hermesPolicy)
+	now := time.Now()
+	m := newFloorManager(t, policy, floorAuth("low", now, "0.70", "0.10", 72*time.Hour))
+	opts := executor.Options{Headers: cardHeaders("t_card")}
+	ctx, opts := m.consumeTrafficClass(context.Background(), opts, false)
+	retry := &Error{Code: "session_auth_retry", Message: "bound session credential is transiently unavailable", Retryable: true}
+	if got := m.kanbanFloorDefer(ctx, []string{"claude"}, floorModel, opts, nil, retry); got != error(retry) {
+		t.Fatalf("bound-session retry became %v", got)
+	}
+	exhausted := &Error{Code: "auth_not_found", Message: "no auth available"}
+	if got := m.kanbanFloorDefer(ctx, []string{"claude"}, floorModel, opts, nil, exhausted); got == error(exhausted) {
+		t.Fatal("genuine exhaustion with a floored candidate kept its generic error")
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,18 @@ import (
 const KanbanCardHeader = "X-Hermes-Kanban-Card"
 
 type kanbanCardKey struct{}
+
+// kanbanFloorGateKey carries the gate on selection paths that do not enter
+// through consumeTrafficClass, such as the exported SDK selection APIs.
+type kanbanFloorGateKey struct{}
+
+// kanbanDecimal is the only number syntax the floor accepts. big.Rat alone also
+// takes fractions and hex ("1/2", "0x0"), which are not readings.
+var kanbanDecimal = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// kanbanFloorSupportedPools are the pools whose windows CPA can read before send:
+// the Anthropic unified headers. Hermes's launch check judges any other pool itself.
+var kanbanFloorSupportedPools = map[string]struct{}{"claude": {}}
 
 // kanbanFloorPolicy is the Kanban-only Claude reserve. Hermes owns the values in
 // kanban.launch_check of its config; CPA only reads them, so the launch check and
@@ -132,8 +145,9 @@ func parseKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 		if !ok || value == nil {
 			return nil
 		}
-		r, ok := new(big.Rat).SetString(strings.TrimSpace(toString(value)))
-		if !ok || r.Sign() < 0 || r.Cmp(big.NewRat(100, 1)) > 0 {
+		text := strings.TrimSpace(toString(value))
+		r, ok := new(big.Rat).SetString(text)
+		if !ok || !kanbanDecimal.MatchString(text) || r.Sign() < 0 || r.Cmp(big.NewRat(100, 1)) > 0 {
 			return &Error{Code: "kanban_floor_policy", Message: "kanban.launch_check." + key + " must be a percent between 0 and 100"}
 		}
 		*into = r.Quo(r, big.NewRat(100, 1))
@@ -173,6 +187,10 @@ func parseKanbanFloorPolicy(path string) (kanbanFloorPolicy, error) {
 			name = strings.ToLower(strings.TrimSpace(name))
 			if !isString || name == "" {
 				return kanbanFloorPolicy{}, &Error{Code: "kanban_floor_policy", Message: "kanban.launch_check.reserve_pools entries must be nonempty pool names"}
+			}
+			if _, supported := kanbanFloorSupportedPools[name]; !supported {
+				log.WithField("pool", name).Warn("kanban card floor: CPA reads only Claude windows; the Hermes launch check alone judges this pool")
+				continue
 			}
 			policy.pools[name] = struct{}{}
 		}
@@ -230,6 +248,18 @@ func hasKanbanCardHeader(headers http.Header) bool {
 		}
 	}
 	return false
+}
+
+// KanbanCardFromContext returns the card a request context carries, if any.
+func KanbanCardFromContext(ctx context.Context) string { return kanbanCardFromContext(ctx) }
+
+// WithKanbanCard marks ctx as work for card. Handlers use it to carry a card
+// already consumed from a long-lived connection onto each later execution.
+func WithKanbanCard(ctx context.Context, card string) context.Context {
+	if card == "" || kanbanCardFromContext(ctx) != "" {
+		return ctx
+	}
+	return context.WithValue(ctx, kanbanCardKey{}, card)
 }
 
 func kanbanCardFromContext(ctx context.Context) string {
@@ -314,8 +344,9 @@ func kanbanWindow(signals map[string]string, window string, now time.Time) (*big
 			resetRaw = value
 		}
 	}
-	used, ok := new(big.Rat).SetString(strings.TrimSpace(usedRaw))
-	if !ok || used.Sign() < 0 || used.Cmp(big.NewRat(1, 1)) > 0 {
+	usedRaw = strings.TrimSpace(usedRaw)
+	used, ok := new(big.Rat).SetString(usedRaw)
+	if !ok || !kanbanDecimal.MatchString(usedRaw) || used.Sign() < 0 || used.Cmp(big.NewRat(1, 1)) > 0 {
 		return nil, time.Time{}, false
 	}
 	reset, ok := parseQuotaUnix(resetRaw)
@@ -329,14 +360,40 @@ func kanbanWindow(signals map[string]string, window string, now time.Time) (*big
 // entered execution, so every pick, retry and Home redispatch judges one policy.
 func (m *Manager) kanbanFloorGateForRequest(ctx context.Context) *kanbanFloorGate {
 	if ctx != nil {
-		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
+		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil && request.kanbanFloor != nil {
 			return request.kanbanFloor
+		}
+		if gate, _ := ctx.Value(kanbanFloorGateKey{}).(*kanbanFloorGate); gate != nil {
+			return gate
+		}
+		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil {
+			return nil
 		}
 	}
 	if m == nil {
 		return nil
 	}
 	return kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot())
+}
+
+// withKanbanFloorSelection resolves the card gate for a selection that does not
+// enter through execution: it strips the card header from a copy of the caller's
+// headers and carries the gate on ctx, so direct SDK picks see the same floor.
+func (m *Manager) withKanbanFloorSelection(ctx context.Context, opts cliproxyexecutor.Options) (context.Context, cliproxyexecutor.Options) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if hasKanbanCardHeader(opts.Headers) {
+		opts.Headers = opts.Headers.Clone()
+		card, _ := consumeKanbanCardHeader(opts.Headers)
+		ctx = WithKanbanCard(ctx, card)
+	}
+	if _, resolved := ctx.Value(kanbanFloorGateKey{}).(*kanbanFloorGate); !resolved && m != nil {
+		if gate := kanbanFloorGateFor(ctx, m.runtimeConfigSnapshot()); gate != nil {
+			ctx = context.WithValue(ctx, kanbanFloorGateKey{}, gate)
+		}
+	}
+	return ctx, opts
 }
 
 // isHomeNoCandidateError reports a Home answer that no credential is left for the
@@ -365,6 +422,11 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 	if errPick == nil || m == nil || isRequestStopError(errPick) || isSchedulerRejectError(errPick) || (ctx != nil && ctx.Err() != nil) {
 		return errPick
 	}
+	// Only "nothing left" becomes the defer. A bound session waiting on its own
+	// credential, a cooldown or any other selector error keeps its diagnosis.
+	if !isKanbanFloorExhaustion(errPick) {
+		return errPick
+	}
 	gate := m.kanbanFloorGateForRequest(ctx)
 	if gate == nil {
 		return errPick
@@ -376,6 +438,15 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
 	eligibility.kanbanFloor = nil
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	// A session that may not rebind can only ever use its bound credential.
+	if affinity, ok := m.Selector().(*SessionAffinitySelector); ok && affinity != nil && pinnedAuthID == "" && affinity.rebindNeverForModel(model) {
+		if bound, present := affinity.peekRequestBinding(providers, model, opts); present {
+			if bound == "" {
+				return errPick
+			}
+			pinnedAuthID = bound
+		}
+	}
 	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	floored := false
@@ -407,6 +478,18 @@ func (m *Manager) kanbanFloorDefer(ctx context.Context, providers []string, mode
 		return errPick
 	}
 	return kanbanFloorDeferError(gate, model)
+}
+
+// isKanbanFloorExhaustion reports a pick that found no usable credential at all.
+// A model cooldown counts: the floor may have removed the only credential that was not cooling.
+func isKanbanFloorExhaustion(err error) bool {
+	var authErr *Error
+	if errors.As(err, &authErr) && authErr != nil {
+		// session_auth_unavailable: the scan below is then limited to the bound credential.
+		return authErr.Code == "auth_not_found" || authErr.Code == "auth_unavailable" || authErr.Code == "session_auth_unavailable"
+	}
+	var cooldown *modelCooldownError
+	return errors.As(err, &cooldown)
 }
 
 // kanbanFloorBlocksSelected judges an account Home selected, against the

@@ -186,6 +186,9 @@ func authSelectionEligibilityForRequest(ctx context.Context, opts cliproxyexecut
 			eligibility.includedOnly = request.lane.includedOnly
 			eligibility.kanbanFloor = request.kanbanFloor
 		}
+		if eligibility.kanbanFloor == nil {
+			eligibility.kanbanFloor, _ = ctx.Value(kanbanFloorGateKey{}).(*kanbanFloorGate)
+		}
 	}
 	return eligibility
 }
@@ -2928,9 +2931,10 @@ func (m *Manager) SelectAuthExcluding(ctx context.Context, provider, model strin
 	if m != nil && m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
 	}
+	ctx, opts = m.withKanbanFloorSelection(ctx, opts)
 	selected, _, errPick := m.pickNextLegacy(ctx, provider, model, opts, tried)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, unwrapExecutionBoundaryError(m.kanbanFloorDefer(ctx, []string{provider}, model, opts, tried, errPick))
 	}
 	if m.HomeEnabled() {
 		return nil, &Error{Code: "home_unavailable", Message: "legacy auth selection is unavailable while Home is enabled", HTTPStatus: http.StatusServiceUnavailable}
@@ -2958,9 +2962,10 @@ func (m *Manager) SelectAuthByKind(ctx context.Context, provider, model, require
 	}
 
 	selectionCtx := withRequiredAuthKind(ctx, requiredKind)
+	selectionCtx, opts = m.withKanbanFloorSelection(selectionCtx, opts)
 	selected, _, errPick := m.pickNextLegacy(selectionCtx, provider, model, opts, nil)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, unwrapExecutionBoundaryError(m.kanbanFloorDefer(selectionCtx, []string{provider}, model, opts, nil, errPick))
 	}
 	if selected == nil {
 		return nil, &Error{Code: "auth_not_found", Message: "selector returned no auth"}
@@ -2984,9 +2989,10 @@ func (m *Manager) SelectAuthWithCredentialPolicy(ctx context.Context, provider, 
 		ctx = context.Background()
 	}
 	selectionCtx := withCredentialPolicy(ctx, policy)
+	selectionCtx, opts = m.withKanbanFloorSelection(selectionCtx, opts)
 	selected, _, errPick := m.pickNextLegacy(selectionCtx, provider, model, opts, nil)
 	if errPick != nil {
-		return nil, unwrapExecutionBoundaryError(errPick)
+		return nil, unwrapExecutionBoundaryError(m.kanbanFloorDefer(selectionCtx, []string{provider}, model, opts, nil, errPick))
 	}
 	if selected == nil || !CredentialPolicyAllows(policy, selected) {
 		return nil, &Error{Code: "auth_not_found", Message: "selector returned no eligible auth"}
@@ -3010,6 +3016,7 @@ func (m *Manager) SelectHomeAuthWithCredentialPolicy(ctx context.Context, provid
 		ctx = context.Background()
 	}
 	selectionCtx := withCredentialPolicy(ctx, policy)
+	selectionCtx, opts = m.withKanbanFloorSelection(selectionCtx, opts)
 	homeAuthCount := homeAuthCountFromMetadata(opts.Metadata)
 	tried := make(map[string]struct{})
 	for {
@@ -3057,6 +3064,7 @@ func (m *Manager) SelectHomeAuthByKind(ctx context.Context, provider string, mod
 		return nil, &Error{Code: "home_unavailable", Message: "home control center unavailable", HTTPStatus: http.StatusServiceUnavailable}
 	}
 
+	ctx, opts = m.withKanbanFloorSelection(ctx, opts)
 	homeAuthCount := homeAuthCountFromMetadata(opts.Metadata)
 	tried := make(map[string]struct{})
 	for {

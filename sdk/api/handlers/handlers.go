@@ -734,6 +734,9 @@ func (h *BaseAPIHandler) GetAlt(c *gin.Context) string {
 	return alt
 }
 
+// kanbanCardGinKey holds the Kanban card consumed from this request's headers.
+const kanbanCardGinKey = "cliproxy.kanban_card"
+
 // GetContextWithCancel creates a new context with cancellation capabilities.
 // It embeds the Gin context and the API handler into the new context for later use.
 // The returned cancel function also handles logging the API response if request logging is enabled.
@@ -758,6 +761,16 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 		parentCtx = coreauth.ConsumeTrafficClassHeader(parentCtx, c.Request.Header)
 		parentCtx = coreauth.ConsumeExecutionIDHeader(parentCtx, c.Request.Header)
 		parentCtx = coreauth.ConsumeKanbanCardHeader(parentCtx, c.Request.Header)
+		// The header is consumed on the first execution. A long-lived connection
+		// (Responses websocket turns, pinned retries) rebuilds from c.Request each
+		// time, so the card is kept on the request and inherited from there.
+		if card := coreauth.KanbanCardFromContext(parentCtx); card != "" {
+			c.Set(kanbanCardGinKey, card)
+		} else if card, ok := c.Get(kanbanCardGinKey); ok {
+			if value, _ := card.(string); value != "" {
+				parentCtx = coreauth.WithKanbanCard(parentCtx, value)
+			}
+		}
 	}
 
 	if requestCtx != nil {
