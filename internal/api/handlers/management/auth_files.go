@@ -750,7 +750,7 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 		if accountType != "" {
 			entry["account_type"] = accountType
 		}
-		if account != "" {
+		if account != "" && accountType != "api_key" {
 			if strings.EqualFold(accountType, "api_key") {
 				account = maskManagementSecret(account)
 			}
