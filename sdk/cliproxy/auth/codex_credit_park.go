@@ -65,7 +65,12 @@ func nextCreditReset(now time.Time, day int) time.Time {
 }
 
 func (a *Auth) parkOnCreditExhaustion(result Result, now time.Time) (matched, started bool) {
-	if result.Success || a.Disabled || a.Status == StatusDisabled || !strings.EqualFold(result.Provider, "codex") || !codexAPIKeyExhausted(result.Error) {
+	provider := result.Provider
+	if strings.TrimSpace(provider) == "" {
+		// Result.Provider is a hook convenience; SDK callers may omit it.
+		provider = a.Provider
+	}
+	if result.Success || a.Disabled || a.Status == StatusDisabled || !strings.EqualFold(provider, "codex") || !codexAPIKeyExhausted(result.Error) {
 		return false, false
 	}
 	day := a.CodexCreditResetDay()
