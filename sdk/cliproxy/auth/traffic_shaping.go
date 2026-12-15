@@ -27,9 +27,12 @@ const (
 
 // trafficPolicy is opt-in for Claude credentials with a valid quota_guard.
 // The original guard remains unchanged for credentials without traffic_shaping.
+// hardReserve keeps that original guard in force for every request class on a
+// shaped credential, instead of replacing it with the background-only reserve.
 type trafficPolicy struct {
 	requests, sessions int
 	night              bool
+	hardReserve        bool
 	reserve            QuotaReservePolicy
 }
 
@@ -56,10 +59,15 @@ func parseTrafficPolicy(metadata map[string]any) (trafficPolicy, bool, error) {
 			} else {
 				p.sessions = n
 			}
-		case "night":
-			p.night, ok = value.(bool)
-			if !ok {
-				return p, false, fmt.Errorf("quota_guard.traffic_shaping.night must be boolean")
+		case "night", "hard_reserve":
+			flag, isBool := value.(bool)
+			if !isBool {
+				return p, false, fmt.Errorf("quota_guard.traffic_shaping.%s must be boolean", key)
+			}
+			if key == "night" {
+				p.night = flag
+			} else {
+				p.hardReserve = flag
 			}
 		default:
 			return p, false, fmt.Errorf("quota_guard.traffic_shaping contains an unknown field")
@@ -194,11 +202,12 @@ func (m *Manager) consumeTrafficClass(ctx context.Context, opts cliproxyexecutor
 }
 
 // On the local execution path, opt-in accounts use the soft reserve instead of
-// the original hard selector gate. All other hard gates still run normally.
+// the original hard selector gate, unless they set hard_reserve. All other hard
+// gates still run normally.
 func isLegacyReserveExcludedForRequest(ctx context.Context, auth *Auth, now time.Time) (bool, time.Time) {
 	if ctx != nil {
 		if request, _ := ctx.Value(trafficRequestKey{}).(*trafficRequest); request != nil && request.enabled {
-			if _, ok := trafficPolicyFor(auth); ok {
+			if p, ok := trafficPolicyFor(auth); ok && !p.hardReserve {
 				return false, time.Time{}
 			}
 		}
