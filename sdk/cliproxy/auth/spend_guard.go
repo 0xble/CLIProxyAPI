@@ -148,17 +148,20 @@ func spendGuardLimitMicros(budgetMicros int64) int64 {
 
 // spendGuardConfig reports whether auth is a metered Codex API key under the
 // guard. A budget attribute that does not parse as a finite number is guarded
-// with a zero budget, so it parks rather than running unmetered. An explicit
-// API-key credential (auth_kind apikey, e.g. a file-backed key whose secret is
-// stored as access_token) is guarded even without a budget attribute, so it is
-// never selectable unmetered; plan accounts and SIWC stay outside the guard.
+// with a zero budget, so it parks rather than running unmetered. A stored
+// non-config credential with an explicit auth_kind apikey (e.g. a file-backed
+// key whose secret is stored as access_token) cannot carry a budget, so it is
+// guarded with a zero budget and never selected unmetered. Plan accounts and
+// SIWC stay outside the guard.
 func spendGuardConfig(auth *Auth) (spendGuardBudget, bool) {
 	if auth == nil || !strings.EqualFold(auth.Provider, "codex") || IsCodexUseSIWC(auth) {
 		return spendGuardBudget{}, false
 	}
 	raw, present := auth.Attributes[AttributeCodexBudgetUSD]
-	explicitKey := explicitAuthKind(auth) == AuthKindAPIKey
-	if !explicitKey && (authHasOAuthMetadata(auth) || !present) {
+	if !present && storedNonConfigAPIKey(auth) {
+		return spendGuardBudget{key: spendGuardKeyPrefix + kvstore.HashKeyPart(auth.ID) + ":"}, true
+	}
+	if authHasOAuthMetadata(auth) || !present {
 		return spendGuardBudget{}, false
 	}
 	apiKey := authAttribute(auth, AttributeAPIKey)
@@ -171,6 +174,20 @@ func spendGuardConfig(auth *Auth) (spendGuardBudget, bool) {
 		cfg.budgetMicros = 0
 	}
 	return cfg, true
+}
+
+// storedNonConfigAPIKey reports a Codex API key loaded from a persistent
+// credential store rather than config. Only config synthesis stamps a budget.
+func storedNonConfigAPIKey(auth *Auth) bool {
+	if explicitAuthKind(auth) != AuthKindAPIKey {
+		return false
+	}
+	switch auth.AuthSourceKind() {
+	case AuthSourceFile, AuthSourceGit, AuthSourceObjectStore, AuthSourcePostgres:
+		return true
+	default:
+		return false
+	}
 }
 
 // spendLedger holds each guarded key's running total in memory. KV is the
