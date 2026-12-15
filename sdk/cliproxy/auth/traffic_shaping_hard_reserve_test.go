@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,5 +236,82 @@ func TestTrafficShapingWithoutHardReserveUnchanged(t *testing.T) {
 		if got, err := h.pick(class, "s", nil, nil); err != nil || got == nil || got.ID != "soft" {
 			t.Fatalf("%q pick without hard_reserve = %v, %v; want the existing interactive exemption", class, got, err)
 		}
+	}
+}
+
+// With night shaping on, an account below its hard reserve is never chosen for
+// night duty, and night duty does not let any class reach it.
+func TestTrafficShapingHardReserveNightDuty(t *testing.T) {
+	m := NewManager(nil, &FillFirstSelector{}, nil)
+	now := time.Date(2026, 11, 18, 1, 0, 0, 0, trafficZone)
+	guarded, spare := hardReserveAuth("guarded", true), hardReserveAuth("spare", true)
+	for _, a := range []*Auth{guarded, spare} {
+		a.Metadata[MetadataQuotaGuard].(map[string]any)["traffic_shaping"].(map[string]any)["night"] = true
+		m.auths[a.ID] = a
+	}
+	// The guarded account resets sooner, so it would win duty if it were eligible.
+	guarded.Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.95", now.Add(30*time.Hour)), now)
+	spare.Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.20", now.Add(100*time.Hour)), now)
+	ctx, _ := m.consumeTrafficClass(context.Background(), executor.Options{}, false)
+	day, dawn, _ := trafficDate(now)
+	if duty, _ := m.trafficNight(ctx, day, now, dawn); duty != spare.ID {
+		t.Fatalf("night duty = %q, want %q", duty, spare.ID)
+	}
+	// Above the reserve, the sooner reset wins duty again on a new night.
+	guarded.Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.50", now.Add(30*time.Hour)), now)
+	m.traffic.day = 0
+	if duty, _ := m.trafficNight(ctx, day, now, dawn); duty != guarded.ID {
+		t.Fatalf("night duty above reserve = %q, want %q", duty, guarded.ID)
+	}
+}
+
+type hardReserveRetryExecutor struct {
+	schedulerProviderTestExecutor
+	mu    sync.Mutex
+	calls []string
+}
+
+func (e *hardReserveRetryExecutor) Execute(_ context.Context, auth *Auth, _ executor.Request, _ executor.Options) (executor.Response, error) {
+	e.mu.Lock()
+	e.calls = append(e.calls, auth.ID)
+	e.mu.Unlock()
+	if auth.ID == "spare" {
+		return executor.Response{}, &Error{HTTPStatus: http.StatusTooManyRequests, Message: "rate limited"}
+	}
+	return executor.Response{Payload: []byte("{}")}, nil
+}
+
+// A real Manager.Execute retry: the spare fails with a 429, and the retry ladder
+// must not fall back onto the guarded account below its reserve, for any class.
+func TestTrafficShapingHardReserveExecuteRetry(t *testing.T) {
+	for _, class := range hardReserveClasses {
+		t.Run("class="+class, func(t *testing.T) {
+			m := NewManager(nil, &FillFirstSelector{}, nil)
+			exec := &hardReserveRetryExecutor{schedulerProviderTestExecutor: schedulerProviderTestExecutor{provider: "claude"}}
+			m.RegisterExecutor(exec)
+			const model = "traffic-hard-reserve-retry-model"
+			for _, a := range []*Auth{hardReserveAuth("guarded", true), hardReserveAuth("spare", true)} {
+				if _, err := m.Register(context.Background(), a); err != nil {
+					t.Fatal(err)
+				}
+				registerSchedulerModels(t, "claude", model, a.ID)
+			}
+			m.mu.Lock()
+			m.auths["guarded"].Quota.ObserveResponseHeadersForProvider("claude", claudeWeeklyHeaders("0.95", time.Now().Add(48*time.Hour)), time.Now())
+			m.mu.Unlock()
+			headers := http.Header{}
+			if class != "" {
+				headers.Set(requestClassHeader, class)
+			}
+			_, err := m.Execute(context.Background(), []string{"claude"}, executor.Request{Model: model}, executor.Options{Headers: headers})
+			if err == nil {
+				t.Fatal("execute succeeded; want the spare's 429 with no fallback onto the guarded account")
+			}
+			exec.mu.Lock()
+			defer exec.mu.Unlock()
+			if len(exec.calls) == 0 || slices.Contains(exec.calls, "guarded") {
+				t.Fatalf("executor calls = %v; want only the spare", exec.calls)
+			}
+		})
 	}
 }
