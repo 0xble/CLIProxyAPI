@@ -293,3 +293,65 @@ func TestCodexCreditPark_CreditExhaustedReloadFences(t *testing.T) {
 		})
 	}
 }
+
+// The shared SDK snapshot path (CredentialCooldowns -> RestoreCredentialCooldowns)
+// must carry a park-only credit park for the same grant, independently of
+// whether cooling is disabled, and drop it for a changed grant.
+func TestCodexCreditPark_SDKSnapshotRoundTrip(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	parked := newCreditParkAuth(t.Name(), "10")
+	parked.creditPark = creditParkState{
+		Grant:      AuthGrantFingerprint(parked),
+		ResetDay:   31,
+		ObservedAt: now.Add(-time.Minute),
+		Until:      nextCreditReset(now.Add(-time.Minute), 31),
+	}
+	until := parked.CodexCreditParkedUntil(now)
+	if until.IsZero() {
+		t.Fatal("fixture park is not active")
+	}
+	for _, coolingDisabled := range []bool{false, true} {
+		records := CredentialCooldowns(parked, now, coolingDisabled)
+		if len(records) != 1 || records[0].CreditPark == nil || records[0].NextRetryAfter.After(now) {
+			t.Fatalf("coolingDisabled=%t: want 1 park-only record, got %+v", coolingDisabled, records)
+		}
+		fresh := newCreditParkAuth(t.Name(), "10")
+		RestoreCredentialCooldowns(fresh, records, now, coolingDisabled)
+		if got := fresh.CodexCreditParkedUntil(now); !got.Equal(until) {
+			t.Fatalf("coolingDisabled=%t: restored park until %s, want %s", coolingDisabled, got, until)
+		}
+		if blocked, _, _ := ModelAvailability(fresh, "park-model-a", now); !blocked {
+			t.Fatalf("coolingDisabled=%t: restored parked key is selectable", coolingDisabled)
+		}
+		if !restoredSnapshotMatches(t, fresh, records, now) {
+			t.Fatalf("coolingDisabled=%t: projected availability lost the park", coolingDisabled)
+		}
+
+		rotated := newCreditParkAuth(t.Name(), "10")
+		rotated.Attributes[AttributeAPIKey] = "rotated-" + t.Name()
+		RestoreCredentialCooldowns(rotated, records, now, coolingDisabled)
+		if !rotated.CodexCreditParkedUntil(now).IsZero() {
+			t.Fatalf("coolingDisabled=%t: park restored onto a changed grant", coolingDisabled)
+		}
+	}
+
+	records := CredentialCooldowns(parked, now, false)
+	clone := CloneCredentialCooldowns(records)
+	clone[0].CreditPark.Until = now.Add(time.Hour)
+	if !records[0].CreditPark.Until.Equal(until) {
+		t.Fatal("CloneCredentialCooldowns aliases CreditPark")
+	}
+	if EqualCredentialCooldowns(records, clone) {
+		t.Fatal("EqualCredentialCooldowns ignored a changed CreditPark")
+	}
+}
+
+// restoredSnapshotMatches checks ProjectedModelAvailability against a host
+// snapshot that has no model states, which is the park-only case.
+func restoredSnapshotMatches(t *testing.T, base *Auth, records []CooldownStateRecord, now time.Time) bool {
+	t.Helper()
+	header := base.Clone()
+	header.creditPark = creditParkState{}
+	blocked, _, _ := ProjectedModelAvailability(header, map[string]*ModelState{}, records, func(s *ModelState) *ModelState { return s }, "park-model-a", now)
+	return blocked
+}

@@ -188,8 +188,9 @@ func TestTrafficShapingHardReserveRoutesAroundForEveryClass(t *testing.T) {
 }
 
 // A pinned auth, or a retry whose other candidates were already tried, must not
-// reach the guarded account below its reserve, and only the weekly reset (not
-// the soft re-entry margin) lifts the pin refusal.
+// reach the guarded account below its reserve. This test exercises the weekly
+// reset as the recovery case; the soft re-entry margin does not lift the pin
+// refusal.
 func TestTrafficShapingHardReservePinnedAndRetry(t *testing.T) {
 	h := newHardReserveHarness(t, &FillFirstSelector{}, hardReserveAuth("guarded", true), hardReserveAuth("spare", true))
 	h.observe("guarded", "0.95", h.clock.now.Add(48*time.Hour))
