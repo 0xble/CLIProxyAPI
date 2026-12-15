@@ -1129,6 +1129,106 @@ func TestCodexExecutorUseSIWCImageRequestsBypassSIWCAndUseDirectImagesEndpoint(t
 	}
 }
 
+func TestReviewOverlayNoGrantPreservesRejectedAccessToken(t *testing.T) {
+	cfg := &config.Config{}
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	manager.SetConfig(cfg)
+	manager.RegisterExecutor(NewCodexExecutor(cfg))
+	auth, err := manager.Register(t.Context(), &cliproxyauth.Auth{
+		ID: t.Name(), Provider: "codex", Status: cliproxyauth.StatusError,
+		Unavailable: true, RejectedAccessToken: "revoked",
+		LastError: &cliproxyauth.Error{Code: "unauthorized", HTTPStatus: 401},
+		Metadata:  map[string]any{"access_token": "revoked", "expired": time.Now().Add(24 * time.Hour).Format(time.RFC3339), "refreshToken": "legacy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, errRefresh := manager.ForceRefreshAuth(t.Context(), auth.ID)
+	current, _ := manager.GetByID(auth.ID)
+	if current.RejectedAccessToken != "revoked" || !current.Unavailable || current.RenewalVerified || !current.LastRenewalVerifiedAt.IsZero() {
+		t.Fatalf("no-op admitted rejected token: rejected=%q unavailable=%t renewed=%t err=%v", current.RejectedAccessToken, current.Unavailable, current.RenewalVerified, errRefresh)
+	}
+	if current.Status != cliproxyauth.StatusError || current.LastError == nil || current.LastError.Code != "unauthorized" || current.LastError.HTTPStatus != http.StatusUnauthorized {
+		t.Fatal("no-op refresh cleared the original unauthorized failure")
+	}
+}
+
+func TestReviewNoOpRefreshPreservesExistingInferenceVerification(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		legacy  bool
+		renewed bool
+	}{
+		{name: "no grant"},
+		{name: "legacy grant", legacy: true},
+		{name: "previous renewal", renewed: true},
+		{name: "legacy grant with previous renewal", legacy: true, renewed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			manager := cliproxyauth.NewManager(nil, nil, nil)
+			manager.SetConfig(cfg)
+			manager.RegisterExecutor(NewCodexExecutor(cfg))
+			verifiedAt := time.Now().UTC().Add(-time.Hour)
+			renewedAt := time.Time{}
+			if tc.renewed {
+				renewedAt = verifiedAt.Add(-time.Minute)
+			}
+			metadata := map[string]any{"access_token": "still-valid", "expired": time.Now().Add(24 * time.Hour).Format(time.RFC3339)}
+			if tc.legacy {
+				metadata["refreshToken"] = "legacy"
+			}
+			auth, err := manager.Register(t.Context(), &cliproxyauth.Auth{
+				ID: t.Name(), Provider: "codex", Status: cliproxyauth.StatusActive,
+				InferenceVerified: true, LastInferenceVerifiedAt: verifiedAt, AdoptedAt: verifiedAt,
+				RenewalVerified: tc.renewed, LastRenewalVerifiedAt: renewedAt, Metadata: metadata,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, errRefresh := manager.ForceRefreshAuth(t.Context(), auth.ID); errRefresh != nil {
+					t.Fatal(errRefresh)
+				}
+				got, _ := manager.GetByID(auth.ID)
+				if !got.InferenceVerified || !got.LastInferenceVerifiedAt.Equal(verifiedAt) || !got.AdoptedAt.Equal(verifiedAt) || got.AdoptedGrantHash != auth.AdoptedGrantHash {
+					t.Fatalf("no-op erased inference verification: verified=%t verifiedAt=%s adoptedAt=%s", got.InferenceVerified, got.LastInferenceVerifiedAt, got.AdoptedAt)
+				}
+				if got.RenewalVerified != tc.renewed || !got.LastRenewalVerifiedAt.Equal(renewedAt) {
+					t.Fatal("no-op changed existing renewal verification")
+				}
+				if got.Unavailable || got.Metadata["access_token"] != "still-valid" {
+					t.Fatal("no-op changed the valid access token or its availability")
+				}
+			}
+		})
+	}
+}
+
+func TestCodexForceRefreshWithoutLocalOuterGrant(t *testing.T) {
+	cfg := &config.Config{}
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	manager.SetConfig(cfg)
+	manager.RegisterExecutor(NewCodexExecutor(cfg))
+	auth, err := manager.Register(t.Context(), &cliproxyauth.Auth{
+		ID: t.Name(), Provider: "codex", Status: cliproxyauth.StatusActive,
+		Metadata: map[string]any{"access_token": "unchanged", "expired": time.Now().Add(30 * 24 * time.Hour).Format(time.RFC3339), "refreshToken": "legacy"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, errRefresh := manager.ForceRefreshAuth(t.Context(), auth.ID); errRefresh != nil {
+		t.Fatal(errRefresh)
+	}
+	current, _ := manager.GetByID(auth.ID)
+	if current.Metadata["access_token"] != "unchanged" || current.RefreshError != nil || current.RefreshFailures != 0 || current.Unavailable {
+		t.Fatal("an explicit refresh without a usable outer grant must be a no-op")
+	}
+	if current.RenewalVerified || !current.LastRenewalVerifiedAt.IsZero() {
+		t.Fatal("a skipped refresh must not verify renewal")
+	}
+}
+
 func TestCodexExecutorRefreshHomeModeRefreshesSIWCWhenOnlySIWCDue(t *testing.T) {
 	idToken := makeTestCodexRefreshJWT("plus", "acc-home-1")
 	failSIWC := false
@@ -1718,6 +1818,49 @@ func TestCodexExecutorForceRefreshRejectedRefreshTokenWithoutDiskRotation_Issue7
 	_, errRefresh := executor.Refresh(cliproxyauth.WithForceRefresh(context.Background()), auth.Clone())
 	if errRefresh == nil {
 		t.Fatal("expected forced Refresh on unchanged rejected refresh_token without disk rotation to return an error, got nil")
+	}
+}
+
+// A no-rotation patch left by an earlier skipped refresh carries nothing to
+// commit, so it must not mask a genuinely rejected grant (CPA-003 applies only
+// to pending rotations).
+func TestCodexExecutorForceRefreshRejectedGrantWithNoRotationPatch(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	tmpDir := t.TempDir()
+	diskPath := tmpDir + "/codex-dead.json"
+	diskData := map[string]any{
+		"type":          "codex",
+		"access_token":  "revoked-access-token",
+		"refresh_token": "revoked-refresh-token",
+		"expired":       now.Add(2 * time.Hour).Format(time.RFC3339),
+	}
+	if errWrite := codexauth.WriteJSONFileAtomic(diskPath, diskData); errWrite != nil {
+		t.Fatalf("WriteJSONFileAtomic: %v", errWrite)
+	}
+
+	noRotation := codexauth.NewCredentialRefreshPatchWithDiskBaseline(diskData, diskData, diskData, false, false)
+	if noRotation.Pending() {
+		t.Fatal("no-rotation patch reports Pending() = true, want false")
+	}
+	executor := NewCodexExecutor(&config.Config{AuthDir: tmpDir})
+	auth := &cliproxyauth.Auth{
+		ID:                   "codex-dead.json",
+		FileName:             "codex-dead.json",
+		Provider:             "codex",
+		Status:               cliproxyauth.StatusError,
+		Unavailable:          true,
+		RequiresSignIn:       true,
+		RejectedAccessToken:  "revoked-access-token",
+		RejectedRefreshToken: "revoked-refresh-token",
+		StatusMessage:        "unauthorized (refresh token invalid)",
+		RefreshError:         &cliproxyauth.Error{Code: "refresh_token_reused", Message: "refresh token was already used", HTTPStatus: http.StatusUnauthorized},
+		Attributes:           map[string]string{cliproxyauth.AttributePath: diskPath, cliproxyauth.AttributeSource: diskPath},
+		Metadata:             cloneSIWCMap(diskData),
+		CodexRefreshPatch:    noRotation,
+	}
+
+	if _, errRefresh := executor.Refresh(cliproxyauth.WithForceRefresh(context.Background()), auth.Clone()); errRefresh == nil {
+		t.Fatal("forced Refresh with a no-rotation patch on a rejected grant returned nil error, want rejection")
 	}
 }
 

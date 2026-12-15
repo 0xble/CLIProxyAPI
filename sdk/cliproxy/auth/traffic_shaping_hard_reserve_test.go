@@ -188,7 +188,9 @@ func TestTrafficShapingHardReserveRoutesAroundForEveryClass(t *testing.T) {
 }
 
 // A pinned auth, or a retry whose other candidates were already tried, must not
-// reach the guarded account below its reserve.
+// reach the guarded account below its reserve. This test exercises the weekly
+// reset as the recovery case; the soft re-entry margin does not lift the pin
+// refusal.
 func TestTrafficShapingHardReservePinnedAndRetry(t *testing.T) {
 	h := newHardReserveHarness(t, &FillFirstSelector{}, hardReserveAuth("guarded", true), hardReserveAuth("spare", true))
 	h.observe("guarded", "0.95", h.clock.now.Add(48*time.Hour))
@@ -212,7 +214,7 @@ func TestTrafficShapingHardReservePinnedAndRetry(t *testing.T) {
 }
 
 // Shaping still applies with hard_reserve: background traffic past the hourly
-// cap defers to a spare, and interactive traffic overrides soft limits.
+// cap defers to a spare.
 func TestTrafficShapingHardReserveKeepsShaping(t *testing.T) {
 	a := hardReserveAuth("guarded", true)
 	a.Metadata[MetadataQuotaGuard].(map[string]any)["traffic_shaping"].(map[string]any)["requests_per_hour"] = 1
@@ -239,8 +241,8 @@ func TestTrafficShapingWithoutHardReserveUnchanged(t *testing.T) {
 	}
 }
 
-// With night shaping on, an account below its hard reserve is never chosen for
-// night duty, and night duty does not let any class reach it.
+// With night shaping on, an account below its hard reserve is never assigned
+// night duty.
 func TestTrafficShapingHardReserveNightDuty(t *testing.T) {
 	m := NewManager(nil, &FillFirstSelector{}, nil)
 	now := time.Date(2026, 11, 18, 1, 0, 0, 0, trafficZone)

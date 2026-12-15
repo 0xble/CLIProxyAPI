@@ -357,3 +357,87 @@ func TestLookupAPIKeyUpstreamModel_MetaKey(t *testing.T) {
 		t.Fatalf("configuredModelAliasEntries did not contain muse-latest -> muse-spark-1.3: %+v", entries)
 	}
 }
+
+// A file-backed API-key credential that shares a configured key's base_url must
+// not inherit that key's aliases on the execution fallback or the force-mapping
+// path, matching the compiled alias table. A config-sourced credential with the
+// same base_url keeps them.
+func TestConfiguredModelAliasEntries_FileAPIKeyDoesNotInheritBySharedBaseURL(t *testing.T) {
+	cfg := &internalconfig.Config{
+		CodexKey: []internalconfig.CodexKey{{
+			APIKey:  "config-codex-key",
+			BaseURL: "https://codex.shared.example/v1",
+			Models:  []internalconfig.CodexModel{{Name: "gpt-5-upstream", Alias: "shared-alias", ForceMapping: true}},
+		}},
+		OpenAICompatibility: []internalconfig.OpenAICompatibility{{
+			Name:    "acme",
+			BaseURL: "https://compat.shared.example/v1",
+			Models:  []internalconfig.OpenAICompatibilityModel{{Name: "acme-upstream", Alias: "acme-alias"}},
+		}},
+	}
+	fileAuth := &Auth{
+		ID:       "codex-file.json",
+		Provider: "codex",
+		Attributes: map[string]string{
+			AttributeAuthKind:      AuthKindAPIKey,
+			AttributeSource:        "/auths/codex-file.json",
+			AttributeSourceBackend: AuthSourceFile,
+			"base_url":             "https://codex.shared.example/v1",
+		},
+		Metadata: map[string]any{"type": "codex", "auth_kind": "apikey", "access_token": "file-codex-token"},
+	}
+	fileCompat := &Auth{
+		ID:       "compat-file.json",
+		Provider: "acme",
+		Attributes: map[string]string{
+			AttributeAuthKind:      AuthKindAPIKey,
+			AttributeSourceBackend: AuthSourceFile,
+			"compat_name":          "acme",
+			"base_url":             "https://compat.shared.example/v1",
+		},
+	}
+
+	mgr := NewManager(nil, nil, nil)
+	mgr.SetConfig(cfg)
+	for _, a := range []*Auth{fileAuth, fileCompat} {
+		if _, err := mgr.Register(context.Background(), a); err != nil {
+			t.Fatalf("register %s: %v", a.ID, err)
+		}
+	}
+
+	if got := configuredModelAliasEntries(cfg, fileAuth); len(got) != 0 {
+		t.Fatalf("configuredModelAliasEntries(file codex) = %d entries, want 0", len(got))
+	}
+	if got := configuredModelAliasEntries(cfg, fileCompat); len(got) != 0 {
+		t.Fatalf("configuredModelAliasEntries(file compat) = %d entries, want 0", len(got))
+	}
+	if got := mgr.applyAPIKeyModelAlias(fileAuth, "shared-alias"); got != "shared-alias" {
+		t.Fatalf("applyAPIKeyModelAlias(file codex) = %q, want passthrough", got)
+	}
+	if got := mgr.applyAPIKeyModelAlias(fileCompat, "acme-alias"); got != "acme-alias" {
+		t.Fatalf("applyAPIKeyModelAlias(file compat) = %q, want passthrough", got)
+	}
+	if res := mgr.resolveAPIKeyModelAliasWithResult(fileAuth, "shared-alias"); res.UpstreamModel != "shared-alias" || res.ForceMapping {
+		t.Fatalf("resolveAPIKeyModelAliasWithResult(file codex) = %+v, want passthrough without force mapping", res)
+	}
+	if res := resolveModelAliasResultForUpstream(cfg, fileAuth, "shared-alias", "gpt-5-upstream"); res.UpstreamModel != "" {
+		t.Fatalf("resolveModelAliasResultForUpstream(file codex) = %+v, want empty", res)
+	}
+
+	configAuth := &Auth{
+		ID:       "codex-config",
+		Provider: "codex",
+		Attributes: map[string]string{
+			AttributeAPIKey:        "config-codex-key",
+			AttributeSourceBackend: AuthSourceConfig,
+			"base_url":             "https://codex.shared.example/v1",
+		},
+	}
+	if res := resolveAPIKeyModelAliasWithResult(cfg, configAuth, "shared-alias"); res.UpstreamModel != "gpt-5-upstream" || !res.ForceMapping {
+		t.Fatalf("resolveAPIKeyModelAliasWithResult(config codex) = %+v, want gpt-5-upstream with force mapping", res)
+	}
+	legacyAuth := &Auth{ID: "codex-legacy", Provider: "codex", Attributes: map[string]string{AttributeAPIKey: "config-codex-key", "base_url": "https://codex.shared.example/v1"}}
+	if got := configuredModelAliasEntries(cfg, legacyAuth); len(got) != 1 {
+		t.Fatalf("configuredModelAliasEntries(legacy unknown source) = %d entries, want 1", len(got))
+	}
+}

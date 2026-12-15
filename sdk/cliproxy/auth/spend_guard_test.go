@@ -321,3 +321,39 @@ func TestSpendGuardBlocksHomeSelectionForUnpricedModel(t *testing.T) {
 		t.Fatal("a Home selection for an unpriced model must fail closed")
 	}
 }
+
+// A file-backed Codex API key (auth_kind apikey, secret stored as
+// access_token) carries no budget attribute. It must stay out of selection
+// rather than run unmetered; a plan account and a SIWC account stay unguarded.
+func TestSpendGuardExplicitAPIKeyWithoutBudgetIsNotPicked(t *testing.T) {
+	ctx := context.Background()
+	fileKey := &Auth{ID: t.Name() + "-file-key", Provider: "codex", Status: StatusActive,
+		Attributes: map[string]string{AttributeAuthKind: AuthKindAPIKey, AttributeSourceBackend: AuthSourceFile},
+		Metadata:   map[string]any{"type": "codex", "auth_kind": "apikey", "access_token": "static-codex-key"}}
+	plan := &Auth{ID: t.Name() + "-plan", Provider: "codex", Status: StatusActive,
+		Attributes: map[string]string{}, Metadata: map[string]any{"access_token": "x"}}
+	siwc := &Auth{ID: t.Name() + "-siwc", Provider: "codex", Status: StatusActive,
+		Attributes: map[string]string{AttributeAuthKind: AuthKindAPIKey, "use_siwc": "true"}}
+	m := spendGuardTestManager(t, fileKey, plan)
+	m.RegisterExecutor(&customStreamMockExecutor{identifier: "codex"})
+	for _, a := range []*Auth{fileKey, plan} {
+		registry.GetGlobalRegistry().RegisterClient(a.ID, "codex", []*registry.ModelInfo{{ID: spendGuardTestModel}})
+		id := a.ID
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	if spendGuardTestEligible(fileKey, spendGuardTestModel) {
+		t.Fatal("an explicit Codex API key without a budget must not be eligible")
+	}
+	if !spendGuardTestEligible(plan, spendGuardTestModel) || !spendGuardTestEligible(siwc, spendGuardTestModel) {
+		t.Fatal("plan and SIWC accounts are outside the spend guard")
+	}
+	for i := 0; i < 6; i++ {
+		picked, _, err := m.pickNext(ctx, "codex", spendGuardTestModel, cliproxyexecutor.Options{}, map[string]struct{}{})
+		if err != nil {
+			t.Fatalf("pick %d: %v", i, err)
+		}
+		if picked.ID == fileKey.ID {
+			t.Fatalf("pick %d chose the unbudgeted file-backed API key", i)
+		}
+	}
+}
