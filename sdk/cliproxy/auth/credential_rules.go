@@ -143,6 +143,9 @@ func restoreSelectedCooldowns(auth *Auth, records []CooldownStateRecord, now tim
 	}
 	for i := range records {
 		if records[i].Model == "" {
+			// A Codex credit park (CPA-012) is independent of cooldown layers:
+			// restore it even for a park-only record or when cooling is disabled.
+			restoreCreditPark(auth, records[i], now)
 			restoreCredentialCooldown(auth, records[i], now, refreshed, coolingDisabled, true)
 		}
 	}
@@ -301,6 +304,10 @@ func CloneCredentialCooldowns(records []CooldownStateRecord) []CooldownStateReco
 		rec.Quota = rec.Quota.Clone()
 		rec.CooldownSignals = maps.Clone(rec.CooldownSignals)
 		rec.IndependentCooldownSignals = maps.Clone(rec.IndependentCooldownSignals)
+		if rec.CreditPark != nil {
+			park := *rec.CreditPark
+			rec.CreditPark = &park
+		}
 		out[i] = rec
 	}
 	return out

@@ -184,4 +184,9 @@ func TestV8CredentialsListRedactsPluginAPIKeyAccount(t *testing.T) {
 	if strings.Contains(usageRec.Body.String(), configSecret) {
 		t.Fatalf("GET /observability/usage/api-keys leaked plaintext config API key: %s", usageRec.Body.String())
 	}
+	// Masking alone would hide the plugin keys, so also require that file-backed
+	// plugin accounts are excluded from usage entirely.
+	if strings.Contains(usageRec.Body.String(), "acme") {
+		t.Fatalf("GET /observability/usage/api-keys included file-backed plugin account: %s", usageRec.Body.String())
+	}
 }
