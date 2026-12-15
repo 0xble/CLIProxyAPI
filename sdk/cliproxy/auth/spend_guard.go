@@ -148,13 +148,17 @@ func spendGuardLimitMicros(budgetMicros int64) int64 {
 
 // spendGuardConfig reports whether auth is a metered Codex API key under the
 // guard. A budget attribute that does not parse as a finite number is guarded
-// with a zero budget, so it parks rather than running unmetered.
+// with a zero budget, so it parks rather than running unmetered. An explicit
+// API-key credential (auth_kind apikey, e.g. a file-backed key whose secret is
+// stored as access_token) is guarded even without a budget attribute, so it is
+// never selectable unmetered; plan accounts and SIWC stay outside the guard.
 func spendGuardConfig(auth *Auth) (spendGuardBudget, bool) {
-	if auth == nil || !strings.EqualFold(auth.Provider, "codex") || authHasOAuthMetadata(auth) {
+	if auth == nil || !strings.EqualFold(auth.Provider, "codex") || IsCodexUseSIWC(auth) {
 		return spendGuardBudget{}, false
 	}
 	raw, present := auth.Attributes[AttributeCodexBudgetUSD]
-	if !present {
+	explicitKey := explicitAuthKind(auth) == AuthKindAPIKey
+	if !explicitKey && (authHasOAuthMetadata(auth) || !present) {
 		return spendGuardBudget{}, false
 	}
 	apiKey := authAttribute(auth, AttributeAPIKey)

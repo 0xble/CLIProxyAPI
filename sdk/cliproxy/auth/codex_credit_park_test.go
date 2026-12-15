@@ -355,3 +355,18 @@ func restoredSnapshotMatches(t *testing.T, base *Auth, records []CooldownStateRe
 	blocked, _, _ := ProjectedModelAvailability(header, map[string]*ModelState{}, records, func(s *ModelState) *ModelState { return s }, "park-model-a", now)
 	return blocked
 }
+
+// The manager-free result API must create a park even when the caller omits
+// Result.Provider, which Result documents as a hook convenience.
+func TestCodexCreditPark_SDKApplyResultWithoutProviderParks(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	key := newCreditParkAuth(t.Name(), "10")
+	result := Result{AuthID: key.ID, Model: "park-model-a", Error: &Error{HTTPStatus: http.StatusTooManyRequests, Code: "insufficient_quota"}}
+	ApplyCredentialResult(key, result, now, CredentialResultPolicy{})
+	if key.CodexCreditParkedUntil(now).IsZero() {
+		t.Fatal("credit exhaustion without Result.Provider did not park the key")
+	}
+	if blocked, _, _ := ModelAvailability(key, "park-model-b", now); !blocked {
+		t.Fatal("park did not apply credential-wide")
+	}
+}
