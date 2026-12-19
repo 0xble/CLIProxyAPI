@@ -1243,6 +1243,7 @@ func (m *Manager) invalidateSessionAffinity(authID string) {
 	sel := m.Selector()
 	if invalidator, ok := sel.(interface{ InvalidateAuth(string) }); ok && invalidator != nil {
 		invalidator.InvalidateAuth(authID)
+		m.releasePluginSessionBindingsForAuth(authID)
 	}
 }
 
