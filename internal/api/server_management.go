@@ -221,6 +221,9 @@ func readOnlyManagementPath(path string) bool {
 	default:
 		return false
 	}
+	if s.pluginHost != nil {
+		s.pluginHost.UpdateReservedManagementRoutes(s.registeredManagementRouteKeys())
+	}
 }
 
 func (s *Server) managementAvailabilityMiddleware() gin.HandlerFunc {
