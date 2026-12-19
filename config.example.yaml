@@ -372,10 +372,6 @@ routing:
     end: "06:00"                   # 24-hour HH:MM local clock time
     timezone: America/Los_Angeles  # IANA time zone name
 
-    # HTTP status code returned to clients when all eligible credentials for a model are cooling down.
-    # Set to 0 (default) to keep HTTP 429; values in 400-599 are honored as-is (e.g. 529 for Claude Code overloaded retries).
-    status-code: 0
-
 # Shared request/response behavior.
 requests:
   # Proxy URL. Supports socks5/http/https protocols. Example: socks5://user:pass@192.168.1.1:1080/

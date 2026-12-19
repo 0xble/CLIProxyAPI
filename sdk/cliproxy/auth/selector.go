@@ -4461,7 +4461,7 @@ func (s *SessionAffinitySelector) onResultWithExplicitBinding(res Result) (*expl
 		// Keep an encrypted-replay session bound to its failed credential: the next Pick
 		// moves it only within that credential's encryption domain (or holds it), which a
 		// dropped binding followed by a cold bind could not guarantee.
-		return
+		return nil, false
 	}
 	if !res.Success && isHomeLCPPreserveCrossAccountPinMetadata(res.Options.Metadata) {
 		// Already cross-account bound on Antigravity: keep the binding intact
