@@ -20,7 +20,16 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Night shift: the `routing.night-shift` setting stays off. Do not enable it without a separate decision.
 - Retire when upstream ships an equivalent per-credential reserve with traffic shaping, or when no credential uses `traffic_shaping`.
 
-## Current candidate: v8.1.25
+## Current candidate: v8.1.27
+
+Upstream `v8.1.26` (`99df9c6de`) and `v8.1.27` (`466d4c96b57575601b078317a09e5ee12a142f54`) are merged in order over the v8.1.25 sync below, so `git describe` resolves `v8.1.27`. v8.1.26 accepts management secrets that look like YAML keys or comments, maps Devin content-policy 403s to `unauthorized_client`, reports aggregate blocking reasons on mixed `503 auth_unavailable` errors, distinguishes native OpenAI grammar custom tools from bridged `apply_patch`, handles execute-only ancestor directories in Codex refresh claims, keeps mid-session chat-completions system messages in place for Claude prompt caching, and routes bare Antigravity Gemini family IDs. v8.1.27 exposes shared credential and probe helpers to SDK hosts and centralizes the transient cooldown status list. Neither changes the local runtime config or routing weights.
+
+- `sdk/cliproxy/auth/conductor_cooldown.go`: v8.1.27 folds the `408`/`5xx` transient case into `default` behind `isTransientCooldownStatus`. CPA-015's `upstreamFailureRetryAfter` cap is applied to the transient result only, on both the model layer in `applyCredentialResult` and the auth layer in `applyAuthFailureWithPolicy`, matching its earlier scope.
+- `sdk/cliproxy/auth/conductor_issue9069_test.go` (new in v8.1.26): `TestIssue9069_MarkResultFlowMixedOverloadAndQuota` expected the uncapped 325s Codex overload hint as `Retry-After`. Under CPA-015 the overload cooldown is capped at `codexOverloadCooldownCap`, so the test expects the cap. Its aggregate-reason, latest-error and no-identifier assertions are unchanged.
+
+Re-check: no CPA patch has an upstream equivalent in v8.1.26 or v8.1.27. The aggregate blocking reason (`47db84b61`) reports, but does not wait out, a short cooldown, so CPA-015 stays.
+
+## Prior candidate: v8.1.25
 
 Upstream `v8.1.24` (`57bf18124`) and `v8.1.25` (`4481f79016da72643d06e06989b570cef92de95e`) are merged in order over fork main `764e35da8` (v8.1.23, CPA-001 through CPA-015, and the `hard_reserve` opt-in of #87), so `git describe` resolves `v8.1.25`. v8.1.24 moves credential outcome, cooldown, refresh scheduling and field-patch rules into shared manager-free SDK functions (`applyCredentialResult`, `CredentialCooldowns`, `RefreshPolicy.CredentialCheck`, `ParseCredentialFieldPatch`, `credentials.ApplyCodexOptions`), adds opt-in Codex HTTP-to-websocket transport and Claude inline tool handling. v8.1.25 preserves an explicit `auth_kind` across file-backed loaders and adds opt-in Claude compression. Neither changes routing or the local runtime config; both new transports stay off unless configured.
 
