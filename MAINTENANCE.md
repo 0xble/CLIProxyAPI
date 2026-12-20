@@ -20,7 +20,13 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Night shift: the `routing.night-shift` setting stays off. Do not enable it without a separate decision.
 - Retire when upstream ships an equivalent per-credential reserve with traffic shaping, or when no credential uses `traffic_shaping`.
 
-## Current candidate: v8.1.27
+## Current candidate: v8.1.32
+
+Upstream `v8.1.32` is merged over the v8.1.31 sync (PR #91) as 1 merge commit with no textual conflicts, so `git describe` resolves `v8.1.32`. It is mostly Interactions translator conformance (tool choice, refusal stop reasons, token counting, audio and multimodal tool outputs), plus per-provider image protocol selection for shared models, configured Codex OAuth user-agent during cloaking, Codex prompt cache keys derived from session headers, zero-length Claude text block stripping, ML-DSA signature algorithms in the Claude 2.1.351 ClientHello, and fewer allocations for large Codex Responses requests. None changes the local runtime config or routing weights.
+
+Re-check: no CPA patch has an upstream equivalent in v8.1.32. The Codex executor changes touch request shaping and cache keys, not credit parking (CPA-012), API-key failover (CPA-010), encrypted replay (CPA-013) or OAuth spillover (CPA-014), whose regression tests pass on the merge.
+
+## Prior candidate: v8.1.27
 
 Upstream `v8.1.26` (`99df9c6de`) and `v8.1.27` (`466d4c96b57575601b078317a09e5ee12a142f54`) are merged in order over the v8.1.25 sync below, so `git describe` resolves `v8.1.27`. v8.1.26 accepts management secrets that look like YAML keys or comments, maps Devin content-policy 403s to `unauthorized_client`, reports aggregate blocking reasons on mixed `503 auth_unavailable` errors, distinguishes native OpenAI grammar custom tools from bridged `apply_patch`, handles execute-only ancestor directories in Codex refresh claims, keeps mid-session chat-completions system messages in place for Claude prompt caching, and routes bare Antigravity Gemini family IDs. v8.1.27 exposes shared credential and probe helpers to SDK hosts and centralizes the transient cooldown status list. Neither changes the local runtime config or routing weights.
 
