@@ -22,9 +22,9 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 
 ## Current candidate: v8.1.32
 
-Upstream `v8.1.32` is merged over the v8.1.31 sync (PR #91) as 1 merge commit with no textual conflicts, so `git describe` resolves `v8.1.32`. It is mostly Interactions translator conformance (tool choice, refusal stop reasons, token counting, audio and multimodal tool outputs), plus per-provider image protocol selection for shared models, configured Codex OAuth user-agent during cloaking, Codex prompt cache keys derived from session headers, zero-length Claude text block stripping, ML-DSA signature algorithms in the Claude 2.1.351 ClientHello, and fewer allocations for large Codex Responses requests. None changes the local runtime config or routing weights.
+Upstream `v8.1.32` is merged over the v8.1.31 sync (PR #91) as 1 merge commit with no textual conflicts, so `git describe --tags --abbrev=0` (the installer's tag lookup) resolves `v8.1.32`. It is mostly Interactions translator conformance (tool choice, refusal stop reasons, token counting, audio and multimodal tool outputs), plus per-provider image protocol selection for shared models, configured Codex OAuth user-agent during cloaking, Codex prompt cache keys derived from session headers, zero-length Claude text block stripping, ML-DSA signature algorithms in the Claude 2.1.351 ClientHello, and fewer allocations for large Codex Responses requests. None changes the local runtime config or routing weights.
 
-Re-check: no CPA patch has an upstream equivalent in v8.1.32. The Codex executor changes touch request shaping and cache keys, not credit parking (CPA-012), API-key failover (CPA-010), encrypted replay (CPA-013) or OAuth spillover (CPA-014), whose regression tests pass on the merge.
+Re-check: no CPA patch has an upstream equivalent in v8.1.32. The Codex executor changes touch request shaping and cache keys, not credit parking (CPA-012), API-key failover (CPA-010) or OAuth spillover (CPA-014). Upstream changes the reasoning replay sanitizer, but CPA-013's encrypted-replay affinity guard is unchanged. Their regression tests pass on the merge.
 
 ## Prior candidate: v8.1.27
 
