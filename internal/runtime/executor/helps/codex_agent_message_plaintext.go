@@ -35,6 +35,11 @@ func NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc *ojson.Doc, inpu
 		if !input.IsArray() {
 			return false
 		}
+		// Avoid materializing every input item for the common case. Raw is a view
+		// into the document, so this probe does not duplicate large request bodies.
+		if !strings.Contains(input.Raw, `"agent_message"`) {
+			return false
+		}
 		items = input.Array()
 	}
 	changed := false
