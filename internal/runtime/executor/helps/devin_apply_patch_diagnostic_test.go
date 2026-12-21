@@ -64,8 +64,8 @@ func TestDevinPatchReasonCodeJSONControlCharacters(t *testing.T) {
 	const want = "invalid control character in apply_patch input"
 	for _, suffix := range []string{"in string literal", "in string"} {
 		reason := "decode apply_patch input value: invalid character '\\n' " + suffix
-		if got := devinPatchReasonCode(reason); got != want {
-			t.Errorf("devinPatchReasonCode(%q) = %q, want %q", reason, got, want)
+		if got := applyPatchReasonCode(reason); got != want {
+			t.Errorf("applyPatchReasonCode(%q) = %q, want %q", reason, got, want)
 		}
 	}
 	for _, control := range []string{"\n", "\r", "\t", "\x00"} {

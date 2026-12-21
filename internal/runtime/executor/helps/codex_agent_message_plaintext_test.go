@@ -54,3 +54,21 @@ func TestNormalizeCodexPlaintextAgentMessageContentDoc(t *testing.T) {
 		t.Fatal("second pass reported a change")
 	}
 }
+
+func TestNormalizeCodexPlaintextAgentMessageContentDocWithItemsReusesItems(t *testing.T) {
+	doc := ojson.NewDocString(`{"input":[
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
+		{"type":"agent_message","content":[{"type":"encrypted_content","encrypted_content":"plain child task"}]}
+	]}`)
+	items := doc.Get("input").Array()
+	if !NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc, items) {
+		t.Fatal("plain text agent message part was not reported as changed")
+	}
+	part := doc.Get("input.1.content.0")
+	if part.Get("type").String() != "input_text" || part.Get("text").String() != "plain child task" || part.Get("encrypted_content").Exists() {
+		t.Fatalf("part = %s, want input_text carrying the message", part.Raw)
+	}
+	if NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc, doc.Get("input").Array()) {
+		t.Fatal("second pass reported a change")
+	}
+}

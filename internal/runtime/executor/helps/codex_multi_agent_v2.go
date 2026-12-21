@@ -345,8 +345,8 @@ func OptimizeCodexMultiAgentV2RequestForAuthDocWithItems(doc *ojson.Doc, inputIt
 		if multiagentv2.RewriteCodexMultiAgentV2InputDocWithItems(doc, inputItems, ctx, headers, cfg, true) {
 			inputItems = nil
 		}
-	} else {
-		NormalizeCodexPlaintextAgentMessageContentDoc(doc)
+	} else if NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc, inputItems) {
+		inputItems = nil
 	}
 	return inputItems, optimized
 }
