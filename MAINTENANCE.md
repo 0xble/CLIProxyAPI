@@ -20,7 +20,17 @@ A `codex-api-key` entry with `budget-usd` is metered at OpenAI list price and pa
 - Night shift: the `routing.night-shift` setting stays off. Do not enable it without a separate decision.
 - Retire when upstream ships an equivalent per-credential reserve with traffic shaping, or when no credential uses `traffic_shaping`.
 
-## Current candidate: v8.1.32
+## Current candidate: v8.1.33
+
+Upstream `v8.1.33` (`eaa493953`) is merged over the v8.1.32 sync (PR #92), so `git describe --tags --abbrev=0` resolves `v8.1.33`. It translates Responses SDK Persistent requests for Codex OAuth (opt-in, upstream #9187), strips persistent state from compaction, renames collaboration namespaces for incremental message tools, avoids duplicate request serialization across the Codex translator and executor by reusing cached input items, and diagnoses `apply_patch` rejections while recovering complete bare patches. None changes the local runtime config or routing weights.
+
+- `internal/runtime/executor/codex_executor_execute.go`: upstream drops the earlier `body` declaration in `executeCompact` and now declares `body := upstreamBody`. CPA-012's `CodexCreditGuardCheckSend` stays ahead of it, so the compact path still refuses a speed tier added after selection. All 9 send-guard call sites remain.
+- `internal/runtime/executor/helps/codex_agent_message_plaintext.go`: the fork's plaintext `agent_message` normalizer gains a `WithItems` variant and reuses upstream's cached input items, dropping the cache when it rewrites a part. Without it, upstream's new `TestCodexResponsesSingleSerializationAvoidsDoubleImageCopy` saw a second 4 MiB copy of `input`.
+- `internal/runtime/executor/helps/devin_apply_patch_diagnostic_test.go`: the fork's control-character reason test follows upstream's `devinPatchReasonCode` to `applyPatchReasonCode` rename.
+
+Re-check: no CPA patch has an upstream equivalent in v8.1.33. Persistent mode and the serialization work touch request shaping, not credit parking or the send guard (CPA-012), API-key failover (CPA-010), OAuth spillover (CPA-014) or CPA-013's encrypted-replay affinity guard.
+
+## Prior candidate: v8.1.32
 
 Upstream `v8.1.32` is merged over the v8.1.31 sync (PR #91) as 1 merge commit with no textual conflicts, so `git describe --tags --abbrev=0` (the installer's tag lookup) resolves `v8.1.32`. It is mostly Interactions translator conformance (tool choice, refusal stop reasons, token counting, audio and multimodal tool outputs), plus per-provider image protocol selection for shared models, configured Codex OAuth user-agent during cloaking, Codex prompt cache keys derived from session headers, zero-length Claude text block stripping, ML-DSA signature algorithms in the Claude 2.1.351 ClientHello, and fewer allocations for large Codex Responses requests. None changes the local runtime config or routing weights.
 

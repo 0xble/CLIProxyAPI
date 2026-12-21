@@ -18,15 +18,34 @@ import (
 // Real OpenAI ciphertext is left untouched, so OpenAI-to-OpenAI delegation keeps its
 // native form.
 func NormalizeCodexPlaintextAgentMessageContentDoc(doc *ojson.Doc) bool {
+	return NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc, nil)
+}
+
+// NormalizeCodexPlaintextAgentMessageContentDocWithItems behaves like
+// NormalizeCodexPlaintextAgentMessageContentDoc while reusing inputItems, so a
+// large request's input array is not materialized a second time. A nil
+// inputItems reads the array from doc.
+func NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc *ojson.Doc, inputItems []ojson.Result) bool {
 	if doc == nil {
 		return false
 	}
-	input := doc.Get("input")
-	if !input.IsArray() {
-		return false
+	items := inputItems
+	if items == nil {
+		input := doc.Get("input")
+		if !input.IsArray() {
+			return false
+		}
+		// Avoid materializing every input item for the common case. Raw is a view
+		// into the document, so this probe does not duplicate large request bodies.
+		// A \u escape can spell agent_message without the literal token, so any
+		// escape falls through to the full scan.
+		if !strings.Contains(input.Raw, `"agent_message"`) && !strings.Contains(input.Raw, `\u`) {
+			return false
+		}
+		items = input.Array()
 	}
 	changed := false
-	for itemIndex, item := range input.Array() {
+	for itemIndex, item := range items {
 		if strings.TrimSpace(item.Get("type").String()) != "agent_message" {
 			continue
 		}
