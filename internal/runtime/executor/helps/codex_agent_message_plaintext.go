@@ -37,7 +37,9 @@ func NormalizeCodexPlaintextAgentMessageContentDocWithItems(doc *ojson.Doc, inpu
 		}
 		// Avoid materializing every input item for the common case. Raw is a view
 		// into the document, so this probe does not duplicate large request bodies.
-		if !strings.Contains(input.Raw, `"agent_message"`) {
+		// A \u escape can spell agent_message without the literal token, so any
+		// escape falls through to the full scan.
+		if !strings.Contains(input.Raw, `"agent_message"`) && !strings.Contains(input.Raw, `\u`) {
 			return false
 		}
 		items = input.Array()

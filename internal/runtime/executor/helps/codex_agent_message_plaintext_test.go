@@ -72,3 +72,15 @@ func TestNormalizeCodexPlaintextAgentMessageContentDocWithItemsReusesItems(t *te
 		t.Fatal("second pass reported a change")
 	}
 }
+
+func TestNormalizeCodexPlaintextAgentMessageContentDocEscapedType(t *testing.T) {
+	doc := ojson.NewDocString(`{"input":[
+		{"type":"agent_\u006dessage","content":[{"type":"encrypted_content","encrypted_content":"plain child task"}]}
+	]}`)
+	if !NormalizeCodexPlaintextAgentMessageContentDoc(doc) {
+		t.Fatal("escaped agent_message type was skipped")
+	}
+	if got := doc.Get("input.0.content.0.type").String(); got != "input_text" {
+		t.Fatalf("part type = %q, want input_text", got)
+	}
+}
